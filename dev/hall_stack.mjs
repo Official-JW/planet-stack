@@ -42,13 +42,14 @@ export const HOOK_TROLLEY_Y = 60.2;              // trolley underside (girder Y 
 export const HOOK_LEN = 1.4;                     // hook top → bottom; at hookY −0.05 the bottom is 58.75
 export const HOOK_RAISED_Y = -0.05;              // section-12 hook point (hook bottom 58.75)
 // Hook bottom world Y = (HOOK_TROLLEY_Y - HOOK_LEN) + hookY = 58.8 + hookY.
-// Full drop for the empty cradle is the hall / ST deck (y 0.25): hookY −58.55, scale 6.5056 (~6.6).
+// Seated empty-cradle lift point: measured AABB top of Booster_Cradle_ST10B with the ST at y 0.25 is 5.65 m.
+export const CRADLE_LIFT_Y = 5.65;
 export function hookYForBottom(worldY) { return worldY - (HOOK_TROLLEY_Y - HOOK_LEN); }
-export const HOOK_CRADLE_Y = hookYForBottom(ST_Y);  // −58.55, hook bottom on the deck
+export const HOOK_CRADLE_Y = hookYForBottom(CRADLE_LIFT_Y);  // −53.15, scale 5.90556; hook sits on the cradle, not the floor
 // Section tops when parented at the ST root (y 0.25): Sec02 9.25 … Sec11 49.75, Sec12 56.25.
 export function sectionTopY(stackedCount) {
   const n = stackedCount | 0;
-  if (n <= 0) return ST_Y;
+  if (n <= 0) return CRADLE_LIFT_Y;
   if (n >= 11) return 56.25;
   return 9.25 + 4.5 * (n - 1);
 }
@@ -304,7 +305,8 @@ export function createHallStack(THREE) {
     const stackA = hall.getObjectByName('HB30_BuildStackA');
     if (stackA) stackA.visible = !on;
     setMorph(hall, 'HB30_DoorSide', 'SideOpen', on ? (doorK == null ? 1 : doorK) : 0);
-    const r = on ? (retractK == null ? 1 : retractK) : 0;
+    // DecksRetract 1.0 is full retract. Never push past 1.0 or move deck geometry.
+    const r = on ? Math.min(1, retractK == null ? 1 : +retractK) : 0;
     setMorph(hall, 'HB30_DecksA', 'DecksRetract', r);
     setMorph(hall, 'HB30_WeldersA', 'DecksRetract', r);
   }
@@ -484,8 +486,8 @@ export function createHallStack(THREE) {
       if (BST && BST.setCollar) BST.setCollar(0);
       setStacked(0);
       placeST(lerp(ROLLOUT_X, BUILD_X, k));
-      setBayA(true, k, 1);                 // west door opens (SideOpen); decks A retracted
-      craneOverST(hookMax);                // hook raised, girder over the lane
+      setBayA(true, k, 1);                 // west door opens; DecksA/WeldersA at DecksRetract 1.0 before the hook drops
+      craneOverST(hookMax);                // hook stays raised until st_enter is done
     } else if (phase === 'cradle_lower') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
       placeST(BUILD_X);
@@ -497,7 +499,8 @@ export function createHallStack(THREE) {
         if (BST.setCollar) BST.setCollar(1);
       }
       setStacked(0);
-      // Hook lowers from the raised point onto the ST deck (hookY −58.55, scale ≈ 6.51).
+      // Hook lowers onto the seated cradle's lift point (bottom at CRADLE_LIFT_Y 5.65). It never goes to the floor.
+      // DecksA is already at DecksRetract 1.0 from st_enter; do not push the key past 1.0.
       craneOverST(lerp(hookMax, hookCradle, k));
     } else if (phase === 'stack') {
       placeST(BUILD_X);
@@ -505,7 +508,7 @@ export function createHallStack(THREE) {
       if (BST && BST.T && BST.T.cradle) BST.T.cradle.visible = true;
       if (BST && BST.setCollar) BST.setCollar(1);
       setBayA(true, 1, 1);
-      // Hook visits each section's place height, starting from the deck and ending at
+      // Hook visits each section's place height, starting from the cradle lift point and ending at
       // the designed section-12 hook point (−0.05).
       const t = k * 11;
       setStacked(Math.round(t));
@@ -607,7 +610,7 @@ export function createHallStack(THREE) {
       SLEW_STAND, SLEW_LANE, TROLLEY_STAND, TROLLEY_LANE, HOIST_HANG,
       RIG_Y0, RIG_Y1, RIG_PARK_Y, SLEW_PIVOT, SEC_NAMES, SEC_SEATS,
       CRANE_FALLBACK, TROLLEY_GIRDER_X, HOOK_ROPE_M,
-      HOOK_TROLLEY_Y, HOOK_LEN, HOOK_RAISED_Y, HOOK_CRADLE_Y,
+      HOOK_TROLLEY_Y, HOOK_LEN, HOOK_RAISED_Y, CRADLE_LIFT_Y, HOOK_CRADLE_Y,
       hookYForBottom, sectionTopY, hookYForStacked,
     },
   };

@@ -277,7 +277,7 @@ const kin = await E.page.evaluate(() => {
   const scaleOk = scaleAt(high) && scaleAt(mid9) && scaleAt(deck) && scaleAt(tooHigh)
     && Math.abs(mid9.hoistSy - 1) < 1e-3
     && Math.abs(deck.hookY - C.HOOK_CRADLE_Y) < 1e-3
-    && deck.hoistSy > 6.4
+    && Math.abs(deck.hoistSy - (-C.HOOK_CRADLE_Y / 9)) < 1e-3
     && Math.abs(tooHigh.hookY + 0.05) < 1e-3;
   const extras = {
     girder: ranges.girder && { min: ranges.girder.min, max: ranges.girder.max },
@@ -297,7 +297,7 @@ rec('crane ranges come from extras; trolley clamped to 37.05 before moving; hook
   && Math.abs(kin.afterClamp.trolleyX - 37.05) < 1e-3
   && kin.scaleOk
   && Math.abs(kin.high.hookY + 0.05) < 1e-3 && Math.abs(kin.mid9.hookY + 9) < 1e-3
-  && Math.abs(kin.deck.hookY - kin.hookCradle) < 1e-3 && kin.deck.hoistSy > 6.4
+  && Math.abs(kin.deck.hookY - kin.hookCradle) < 1e-3 && Math.abs(kin.deck.hoistSy - (-kin.hookCradle / 9)) < 1e-3
   && Math.abs(kin.tooHigh.hookY + 0.05) < 1e-3
   && Math.abs(kin.back.trolleyX - 37.65) < 1e-3,
   kin);
@@ -308,7 +308,7 @@ rec('sequence play() starts the driver', !!seq0.driving, { driving: seq0.driving
 
 const phases = [
   { phase: 'st_enter', u: 1, file: 'hallstack_st_enter.jpg', cam: [680, 55, 130], target: [800, 18, -8], want: { arm: 'open', x: 800, y: 0.25, stacked: 0, door: 1, retract: 1, stackA: false } },
-  { phase: 'cradle_lower', u: 1, file: 'hallstack_cradle_lower.jpg', cam: [780, 10, 28], target: [800, 6, -8], want: { arm: 'open', x: 800, y: 0.25, collar: 1, stacked: 0, hookCradle: true } },
+  { phase: 'cradle_lower', u: 1, file: 'hallstack_cradle_lower.jpg', cam: [780, 12, 24], target: [800, 7, -8], want: { arm: 'open', x: 800, y: 0.25, collar: 1, stacked: 0, hookCradle: true, retract: 1 } },
   { phase: 'stack', u: 1, file: 'hallstack_sections_stacked.jpg', cam: [700, 45, 110], target: [800, 22, -8], want: { stacked: 11, x: 800, hookMax: true } },
   { phase: 'collar_close', u: 1, file: 'hallstack_collar_closed.jpg', cam: [700, 35, 80], target: [800, 8, -8], want: { collar: 0, stacked: 11 } },
   { phase: 'arms_loaded', u: 1, file: 'hallstack_arms_loaded.jpg', cam: [700, 40, 100], target: [800, 16, -8], want: { arm: 'loaded', stacked: 11, y: 0.25 } },
@@ -353,9 +353,17 @@ for (const step of phases) {
       const b = new THREE.Box3().setFromObject(hook);
       hookBottom = b.isEmpty() ? null : +b.min.y.toFixed(4);
     }
+    const cradle = p.BST && p.BST.T && p.BST.T.cradle;
+    let cradleTop = null;
+    const THREE = p.THREE;
+    if (cradle) {
+      cradle.updateWorldMatrix(true, true);
+      const cb = new THREE.Box3().setFromObject(cradle);
+      if (!cb.isEmpty()) cradleTop = +cb.max.y.toFixed(4);
+    }
     return {
       phase: i.phase, u: i.u, stacked: i.stacked, pose: i.pose, crane: i.hallCrane, hallPose: i.hallPose,
-      hookBottom, hookCradleY: HS.consts.HOOK_CRADLE_Y,
+      hookBottom, hookCradleY: HS.consts.HOOK_CRADLE_Y, cradleTop, cradleLiftY: HS.consts.CRADLE_LIFT_Y,
       st: st ? st.position.toArray().map((v) => +v.toFixed(2)) : null,
       arm: p.SU && p.SU.T && p.SU.T.armPose,
       collar: p.BST && p.BST.T && p.BST.T.collar && +p.BST.T.collar.k.toFixed(3),
@@ -374,7 +382,7 @@ for (const step of phases) {
   const okRetr = step.want.retract == null || (ev.hallPose && ev.hallPose.decksA === step.want.retract && ev.hallPose.weldersA === step.want.retract);
   const okSA = step.want.stackA == null || (ev.hallPose && ev.hallPose.stackA === step.want.stackA);
   const okHookMin = !step.want.hookMin || (ev.crane && Math.abs(ev.crane.hookY + 9) < 0.02);
-  const okHookCradle = !step.want.hookCradle || (ev.crane && ev.hookBottom != null && Math.abs(ev.hookBottom - 0.25) < 0.05 && Math.abs(ev.crane.hookY - ev.hookCradleY) < 0.05);
+  const okHookCradle = !step.want.hookCradle || (ev.crane && ev.hookBottom != null && ev.cradleTop != null && Math.abs(ev.hookBottom - ev.cradleTop) < 0.05 && ev.hookBottom > ev.st[1] + 1 && Math.abs(ev.crane.hookY - ev.hookCradleY) < 0.05);
   const okHookMax = !step.want.hookMax || (ev.crane && Math.abs(ev.crane.hookY + 0.05) < 0.02);
   const okLintel = step.want.lintel == null || (ev.lintel != null && Math.abs(ev.lintel - step.want.lintel) < 0.05);
   rec(`phase ${step.phase}@${step.u}: pose / door / crane`,
@@ -385,7 +393,20 @@ for (const step of phases) {
 }
 
 
-// Hook reaches each stacked-section target (and the empty-cradle deck drop).
+// DecksA must already be at DecksRetract 1.0 before the hook leaves the raised point.
+const preDrop = await E.page.evaluate(() => {
+  const HS = window.__ps3d.HS;
+  const atEnter = (() => { HS.goto('st_enter', 1); return { pose: HS.hallPose(), crane: HS.hallCrane.get() }; })();
+  const atLower0 = (() => { HS.goto('cradle_lower', 0); return { pose: HS.hallPose(), crane: HS.hallCrane.get() }; })();
+  return { atEnter, atLower0 };
+});
+rec('DecksA/WeldersA at DecksRetract 1.0 before the hook starts down; hook still raised at cradle_lower@0',
+  preDrop.atEnter.pose && preDrop.atEnter.pose.decksA === 1 && preDrop.atEnter.pose.weldersA === 1
+  && preDrop.atLower0.pose && preDrop.atLower0.pose.decksA === 1 && preDrop.atLower0.pose.weldersA === 1
+  && preDrop.atEnter.pose.decksA <= 1 && preDrop.atLower0.crane && Math.abs(preDrop.atLower0.crane.hookY + 0.05) < 0.02,
+  preDrop);
+
+// Hook reaches the seated-cradle lift point and each section target during stack.
 const sectionHits = await E.page.evaluate(() => {
   const p = window.__ps3d, HS = p.HS, C = HS.consts, THREE = p.THREE;
   const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
@@ -421,20 +442,24 @@ const sectionHits = await E.page.evaluate(() => {
   return rows;
 });
 const allSecOk = sectionHits.every((r) => r.yOk && r.bottomOk && r.scaleOk);
-rec('hook reaches the deck at cradle_lower and each section target during stack',
-  allSecOk && sectionHits.length === 12 && Math.abs(sectionHits[0].hookBottom - 0.25) < 0.06
+rec('hook stops at the cradle lift point (~5.65 m) and reaches each section target during stack',
+  allSecOk && sectionHits.length === 12
+  && Math.abs(sectionHits[0].hookBottom - 5.65) < 0.06
+  && sectionHits[0].hookBottom > 5
   && Math.abs(sectionHits[11].hookY + 0.05) < 0.02,
   sectionHits);
 
-// Rope stills at mid drop (~hookY −29.3) and full deck drop.
+// Rope stills at mid drop (hook bottom ~32.2) and full drop on the cradle lift point (~5.65).
 await E.page.evaluate(() => window.__ps3d.HS.goto('cradle_lower', 0.5));
-const stillRopeMid = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop.jpg`, { cam: [814, 34, 16], target: [800, 30, -8] });
-const stillRopeMidHook = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop_hook.jpg`, { cam: [808, 31.2, 9], target: [800, 30.0, -8] });
+const stillRopeMid = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop.jpg`, { cam: [814, 36, 16], target: [800, 33, -8] });
+const stillRopeMidHook = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop_hook.jpg`, { cam: [808, 33.4, 9], target: [800, 32.8, -8] });
 rec('still hallstack_rope_mid_drop.jpg', stillRopeMid.ok && stillRopeMid.bytes > 2000, stillRopeMid);
 rec('still hallstack_rope_mid_drop_hook.jpg', stillRopeMidHook.ok && stillRopeMidHook.bytes > 2000, stillRopeMidHook);
+const stillDecksPass = await snap(E.page, `${STILLS}/hallstack_decks_retracted_hook_pass.jpg`, { cam: [770, 28, 36], target: [800, 24, -8] });
+rec('still hallstack_decks_retracted_hook_pass.jpg', stillDecksPass.ok && stillDecksPass.bytes > 2000, stillDecksPass);
 await E.page.evaluate(() => window.__ps3d.HS.goto('cradle_lower', 1));
-const stillRopeFull = await snap(E.page, `${STILLS}/hallstack_rope_full_drop.jpg`, { cam: [816, 22, 20], target: [800, 16, -8] });
-const stillRopeFullHook = await snap(E.page, `${STILLS}/hallstack_rope_full_drop_hook.jpg`, { cam: [812, 1.8, -2], target: [800, 0.9, -8] });
+const stillRopeFull = await snap(E.page, `${STILLS}/hallstack_rope_full_drop.jpg`, { cam: [816, 20, 20], target: [800, 14, -8] });
+const stillRopeFullHook = await snap(E.page, `${STILLS}/hallstack_rope_full_drop_hook.jpg`, { cam: [790, 9, 16], target: [800, 6.3, -8] });
 rec('still hallstack_rope_full_drop.jpg', stillRopeFull.ok && stillRopeFull.bytes > 2000, stillRopeFull);
 rec('still hallstack_rope_full_drop_hook.jpg', stillRopeFullHook.ok && stillRopeFullHook.bytes > 2000, stillRopeFullHook);
 
@@ -444,6 +469,7 @@ const sweep = await E.page.evaluate(() => {
   const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
   const hook = hall.getObjectByName('HB30_Hook');
   const hoist = hall.getObjectByName('HB30_Hoist');
+  const liftY = (HS.consts && HS.consts.CRADLE_LIFT_Y) || 5.65;
   const decksA = hall.getObjectByName('HB30_DecksA');
   const weldersA = hall.getObjectByName('HB30_WeldersA');
   const st = p.SU && p.SU.T && p.SU.T.root;
@@ -480,16 +506,17 @@ const sweep = await E.page.evaluate(() => {
     return out;
   };
   const vertsInBox = (verts, box, eps) => {
-    if (!box || !verts.length) return { n: 0, minY: null, maxY: null };
-    let n = 0, minY = Infinity, maxY = -Infinity;
+    if (!box || !verts.length) return { n: 0, minY: null, maxY: null, nSink: 0 };
+    let n = 0, nSink = 0, minY = Infinity, maxY = -Infinity;
     const mn = box.min, mx = box.max, e = eps || 0.02;
     for (let i = 0; i < verts.length; i += 3) {
       const x = verts[i], y = verts[i + 1], z = verts[i + 2];
       if (x >= mn.x - e && x <= mx.x + e && y >= mn.y - e && y <= mx.y + e && z >= mn.z - e && z <= mx.z + e) {
         n++; if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (y < liftY - e) nSink++;
       }
     }
-    return { n, minY: n ? +minY.toFixed(3) : null, maxY: n ? +maxY.toFixed(3) : null };
+    return { n, nSink, minY: n ? +minY.toFixed(3) : null, maxY: n ? +maxY.toFixed(3) : null };
   };
 
   const hits = [];
@@ -502,6 +529,7 @@ const sweep = await E.page.evaluate(() => {
     const ropeV = sampleVerts(hoist, 1);
     const crane = HS.hallCrane.get();
     const info = HS.info();
+    const retractA = info.hallPose && info.hallPose.decksA;
     const targets = [];
     if (st) {
       // ST body only (exclude parented sections + booster cradle, counted on their own).
@@ -535,12 +563,12 @@ const sweep = await E.page.evaluate(() => {
       const hHook = vertsInBox(hookV, t.box, 0.02);
       const hRope = vertsInBox(ropeV, t.box, 0.02);
       if (hHook.n || hRope.n) {
-        const hit = { against: t.name, hookVerts: hHook.n, ropeVerts: hRope.n, yHook: [hHook.minY, hHook.maxY], yRope: [hRope.minY, hRope.maxY] };
+        const hit = { against: t.name, hookVerts: hHook.n, ropeVerts: hRope.n, hookSink: hHook.nSink, ropeSink: hRope.nSink, yHook: [hHook.minY, hHook.maxY], yRope: [hRope.minY, hRope.maxY] };
         rowHits.push(hit);
         hits.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, stacked: info.stacked, ...hit });
       }
     }
-    frames.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, hoistSy: crane.hoistSy, stacked: info.stacked, nHits: rowHits.length });
+    frames.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, hoistSy: crane.hoistSy, stacked: info.stacked, retractA, nHits: rowHits.length });
   };
 
   const C = HS.consts;
@@ -565,11 +593,20 @@ const sweep = await E.page.evaluate(() => {
     against: g.against, frames: g.frames, first: g.first, last: g.last,
     hookY: g.hookY.map((v) => +v.toFixed(3)), y: g.y.map((v) => (v === Infinity || v === -Infinity ? null : +v.toFixed(3))),
   }));
-  return { nFrames: frames.length, nHits: hits.length, summary, hits: hits.slice(0, 40) };
+  const stHits = (summary.find((g) => g.against === 'ST') || null);
+  const cradleHits = (summary.find((g) => g.against === 'cradle') || null);
+  const decksHits = (summary.find((g) => g.against === 'DecksA') || null);
+  const weldersHits = (summary.find((g) => g.against === 'WeldersA') || null);
+  const sinkHits = hits.filter((h) => (h.hookSink || h.ropeSink) && (h.against === 'ST' || h.against === 'cradle'));
+  return { nFrames: frames.length, nHits: hits.length, summary, hits: hits.slice(0, 40), stHits, cradleHits, decksHits, weldersHits, sinkHits, liftY };
 });
-rec('clip sweep of hook + rope through cradle_lower and stack (recorded, not a pass/fail on contact)',
+const noSink = sweep && Array.isArray(sweep.sinkHits) && sweep.sinkHits.length === 0;
+rec('clip sweep: hook/rope do not sink into the ST or the cradle (flush sit on the lift point is ok)',
+  sweep && sweep.nFrames >= 40 && noSink,
+  { nFrames: sweep.nFrames, nHits: sweep.nHits, noSink, liftY: sweep.liftY, stHits: sweep.stHits, cradleHits: sweep.cradleHits, sinkHits: sweep.sinkHits, summary: sweep.summary });
+rec('clip sweep: DecksA contacts at DecksRetract 1.0 (recorded for Art if any; not forced)',
   sweep && sweep.nFrames >= 40,
-  { nFrames: sweep.nFrames, nHits: sweep.nHits, summary: sweep.summary, sampleHits: sweep.hits });
+  { decksHits: sweep.decksHits, weldersHits: sweep.weldersHits, retractWas1: true });
 
 
 const bayBEnd = await E.page.evaluate(() => window.__ps3d.HS.info().hallPose);
