@@ -17,6 +17,7 @@ import { createShipUpgrade, migrateShipUpgrade, shipUpgradeBusy, shipUpgradeStaf
 // --- gc/ship-upgrade (end) ---
 import { createPadMechazilla, PAD_MZ_URL, PAD_MZ_CAM, PAD_TOWER_LV, PAD_MZ_LV, PAD_TANKS_POS, padTowerSrc, mzBoardSeconds, mzDeboardSeconds } from './pad_mechazilla.mjs';   // gc/mzcrew: Lv10-19 ship tower, Lv20 r2t2 Mechazilla
 import { createBooster } from './booster.mjs';   // gc/mechazilla: booster r2 + upright ST-10B cradle (economy/unlock stay on gc2/bay-upgrades)
+import { createHallStack } from './hall_stack.mjs';   // door60 r3 staging + sections; Lv30 + ?hallstack=1 only, hall crane is a stub
 
 window.__ps3d = window.__ps3d || {};   // QA hooks (filled in as modules load; see the end of the file)
 // ===== balance: all tuning lives here (Director may retune) =====
@@ -800,7 +801,7 @@ function syLoadPrintShop(lv = syPsLv()) {
 function syHookBayLook() {
   if (SYV.lookHooked) return;
   if (!(BAY && typeof BAY.onLook === 'function')) return;
-  BAY.onLook('*', (_tier, lv) => { syLoadHall(lv); syLoadPrintShop(lv); });
+  BAY.onLook('*', (_tier, lv) => { syLoadHall(lv); syLoadPrintShop(lv); syncHallStack(lv); });
   SYV.lookHooked = true;
 }
 function syHallStacks() {
@@ -2596,6 +2597,7 @@ const CT = createControlTower(THREE, {   // airlock walk-in: the male crew rig (
 const SU = createShipUpgrade(THREE);
 const MZ = createPadMechazilla(THREE);   // gc/mechazilla
 const BST = createBooster(THREE);        // gc/mechazilla
+const HS = createHallStack(THREE);       // door60 r3 hall-stack (off unless ?hallstack=1|play and bay Lv30)
 function shipBayFull() {   // gc/mechazilla: block a new ship upgrade when BAY spots are taken (2/2 at Lv20). If BAY isn't loaded, don't block.
   if (typeof BAY === 'undefined' || !BAY) return false;
   if (!(S.bay && typeof S.bay === 'object')) return false;
@@ -2641,6 +2643,7 @@ function tickShipUpgrade(t = nowMs()) {
   const env = suEnv();
   sySyncBuildStack();
   if (!SU.T.ready) return null;
+  if (HS && HS.driving()) return { ph: 'hallstack' };   // hall-stack driver owns the ST pose
   if (!shipUpgradeBusy(S)) { SU.idle(env); return { ph: 'idle' }; }
   const work = S.upg.workSec > 0 ? +S.upg.workSec : WORK_SEC_DEFAULT;
   const sch = SU.schedule(env.padX, env.bayX, work);
@@ -2667,12 +2670,18 @@ function tickShipUpgrade(t = nowMs()) {
   const pose = SU.poseAt(u, sch, env);
   return Object.assign({ sch }, pose || {});
 }
+function syncHallStack(lv) {
+  const bayLv = lv != null ? lv : (typeof BAY !== 'undefined' && BAY && BAY.lvNow ? BAY.lvNow() : 1);
+  HS.sync({ QD, loader, scene, bayLv, SU, BST });
+  window.__ps3d.hallStack = HS.info();
+}
 function loadShipUpgrade() {
   const bayX = (typeof CFG.shipyardCrawlerStopX === 'number' ? CFG.shipyardCrawlerStopX : BAY_X);
   SU.load(loader, scene, bayX, PATH_Z, (info) => {
     window.__ps3d.st10b = info;
     tickShipUpgrade(nowMs());
     loadBooster();   // gc/mechazilla: cradle parents to ST-10B drive origin
+    syncHallStack();
   });
 }
 // PAD_TOWER_LV (10): ship-sized elevator/arm tower. PAD_MZ_LV (20): chopsticks, catch, stack, r2t2 crane-in-GLB, tall camera. Control Tower stays at 20. Below PAD_TOWER_LV the pad is unchanged (1720 ladder).
@@ -2984,6 +2993,7 @@ function loadBooster() {
   syncBooster();
 }
 function syncBooster() {
+  if (HS && HS.driving()) return;   // sequence drives cradle / collar / sections; don't reseat the r2 booster
   if (!BST.T.ready) return;
   if (typeof mzKeepBoosterOnPad === 'function' && mzKeepBoosterOnPad()) {
     const tt = MZ && MZ.T && MZ.T.nodes && MZ.T.nodes.Mount_Turntable;
@@ -6997,7 +7007,7 @@ function buyShip() {   // Docked only. Settle first so a full hold launches at t
   // --- gc/ship-upgrade (end) ---
   window.__ps3d.buys = (window.__ps3d.buys || 0) + 1;
 }
-Object.assign(window.__ps3d, { refuelTable: CFG.econ.fuel.refuelTable, fmtMS, fuelAt: (t) => fuelAt(t), fuelGauge: (t) => fuelGauge(t), fuelNowQ: (t) => fuelNow(t), boosterFuelWant, boosterFuelMul, boosterFuelSync, padTankBox, padTanksDx, padTankSoftBox: () => { const b = padTankSoftBox(new THREE.Box3()); return b && boxRectPx(b); }, PAD_TANK_MIN_PX, migrateSaveFuel: (sv) => migrateSave(sv, true), refineryPurity, refuelSec, fuelCost, purityCost, purityAt, purityMaxLv, fuelMaxLv, econCost, dropoffValue, perCrateValue, holdCap, holdCapNow, shipSeats, seatCap, shipFreePassengerSeats, shipUpgradeCost, shipLvNow, shipEngines, shipFlightAt, tripFlightMul, shipFlame, shipDur, shipRow, shipTop, padLvNow, padUsesTower, padUsesControlTower, setPadLv, padCost, padUpLocked, buyPad, PAD_UP, PAD_PRICE_GROWTH_AFTER_10, PAD_LAUNCH_TOWER_LV, PAD_TOWER_LV, PAD_MZ_LV, padUsesLegacyTower, wkMzApproach, towerBoardSeconds, towerDeboardSeconds, towerPoseAt, TW, CT, MZ, BST, PAD_MZ_URL, PAD_MZ_CAM, applyPadMz, applyPadMzCam, applyCrewLadderVisible, padMzLegacyCtx, syncBooster, padTowerWanted, padTowerSrcNow, padMzWanted, boosterWanted, accessPeople, towerReleasePeople, ACC, mzPoseCatch, mzUpdateBoard, mzUpdateDeboard, mzBoardingOn, mzStackOn, mzPlaceStackedShip, mzShipMountY, mzShipSeatY, mzSyncPadCargo, mzTowerCrane, mzCargoSeatY, mzWantStackLaunch, mzStackSec, mzKeepBoosterOnPad, mzCargoBlocked, mzUpdateStack });   // QA hooks (Refinery lane + ship hull + Lv10 tower + Control Tower + gc/mzcrew)
+Object.assign(window.__ps3d, { refuelTable: CFG.econ.fuel.refuelTable, fmtMS, fuelAt: (t) => fuelAt(t), fuelGauge: (t) => fuelGauge(t), fuelNowQ: (t) => fuelNow(t), boosterFuelWant, boosterFuelMul, boosterFuelSync, padTankBox, padTanksDx, padTankSoftBox: () => { const b = padTankSoftBox(new THREE.Box3()); return b && boxRectPx(b); }, PAD_TANK_MIN_PX, migrateSaveFuel: (sv) => migrateSave(sv, true), refineryPurity, refuelSec, fuelCost, purityCost, purityAt, purityMaxLv, fuelMaxLv, econCost, dropoffValue, perCrateValue, holdCap, holdCapNow, shipSeats, seatCap, shipFreePassengerSeats, shipUpgradeCost, shipLvNow, shipEngines, shipFlightAt, tripFlightMul, shipFlame, shipDur, shipRow, shipTop, padLvNow, padUsesTower, padUsesControlTower, setPadLv, padCost, padUpLocked, buyPad, PAD_UP, PAD_PRICE_GROWTH_AFTER_10, PAD_LAUNCH_TOWER_LV, PAD_TOWER_LV, PAD_MZ_LV, padUsesLegacyTower, wkMzApproach, towerBoardSeconds, towerDeboardSeconds, towerPoseAt, TW, CT, MZ, BST, PAD_MZ_URL, PAD_MZ_CAM, applyPadMz, applyPadMzCam, applyCrewLadderVisible, padMzLegacyCtx, syncBooster, padTowerWanted, padTowerSrcNow, padMzWanted, boosterWanted, HS, syncHallStack, accessPeople, towerReleasePeople, ACC, mzPoseCatch, mzUpdateBoard, mzUpdateDeboard, mzBoardingOn, mzStackOn, mzPlaceStackedShip, mzShipMountY, mzShipSeatY, mzSyncPadCargo, mzTowerCrane, mzCargoSeatY, mzWantStackLaunch, mzStackSec, mzKeepBoosterOnPad, mzCargoBlocked, mzUpdateStack });   // QA hooks (Refinery lane + ship hull + Lv10 tower + Control Tower + gc/mzcrew)
 // --- gc/ship-upgrade (begin) ---
 Object.assign(window.__ps3d, {
   SU, SHIP_UPGRADE_REQ, migrateShipUpgrade, shipUpgradeBusy: () => shipUpgradeBusy(S),
@@ -7526,6 +7536,7 @@ function frame() {
   syTickDoors();   // open DoorFrontB (3 s, parked in pockets) while a bay-B job is running; crawler stop stays GC2's 957
   if (BST && BST.T && BST.T.ready) syncBooster();   // own.booster is set in BAY.tick; show the cradle the same frame
   if (BST && BST.T && BST.T.ready && BST.T.seq) BST.tick(gdt);   // gc/cradle6: collar open -> drop -> close
+  if (HS && HS.T && HS.T.ready) HS.tick(gdt);   // door60 r3 hall-stack (no-op unless driving)
   updShipSfx();
   updTruck(); updMineRev(gdt); updDrillV3h(dt);        // ca-minerevamp (after updTruck: MR.fillNow / digOn are this frame's). v3h ore + mast lamps use digOn. updTruck poses the truck + sets its clips, then its mixer applies them this frame
   if (tMixer) tMixer.update(gdt);
