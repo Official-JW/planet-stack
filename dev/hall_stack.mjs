@@ -38,6 +38,26 @@ export const CRANE_FALLBACK = {
 };
 export const TROLLEY_GIRDER_X = 5.25;            // girder hall-local x; trolley local x + 5.25 = hall-local x
 export const HOOK_ROPE_M = 9;
+export const HOOK_TROLLEY_Y = 60.2;              // trolley underside (girder Y 61.8 + trolley local −1.6)
+export const HOOK_LEN = 1.4;                     // hook top → bottom; at hookY −0.05 the bottom is 58.75
+export const HOOK_RAISED_Y = -0.05;              // section-12 hook point (hook bottom 58.75)
+// Hook bottom world Y = (HOOK_TROLLEY_Y - HOOK_LEN) + hookY = 58.8 + hookY.
+// Full drop for the empty cradle is the hall / ST deck (y 0.25): hookY −58.55, scale 6.5056 (~6.6).
+export function hookYForBottom(worldY) { return worldY - (HOOK_TROLLEY_Y - HOOK_LEN); }
+export const HOOK_CRADLE_Y = hookYForBottom(ST_Y);  // −58.55, hook bottom on the deck
+// Section tops when parented at the ST root (y 0.25): Sec02 9.25 … Sec11 49.75, Sec12 56.25.
+export function sectionTopY(stackedCount) {
+  const n = stackedCount | 0;
+  if (n <= 0) return ST_Y;
+  if (n >= 11) return 56.25;
+  return 9.25 + 4.5 * (n - 1);
+}
+export function hookYForStacked(n) {
+  const k = n | 0;
+  if (k <= 0) return HOOK_CRADLE_Y;
+  if (k >= 11) return HOOK_RAISED_Y;            // designed section-12 hook point
+  return hookYForBottom(sectionTopY(k));
+}
 
 const PHASES = ['idle', 'st_enter', 'cradle_lower', 'stack', 'collar_close', 'arms_loaded', 'rollout', 'takeover', 'done'];
 
@@ -140,9 +160,13 @@ export function bindHallCrane(hall) {
     s.trolleyX = trolley.position.x;
   }
   function setHookY(y) {
-    const yy = clamp(+y, kR.min, kR.max);
+    // Raised end still stops at extras max (−0.05) so the hook does not enter the trolley.
+    // The extras min (−9) / hoist max (1.0) are the authored 9 m rest rope only. The approved
+    // r3 clip lowers the empty cradle onto the ST deck, so travel below −9 is allowed here;
+    // scale.y = −hookY / 9 is not clamped to 1 (≈ 6.51 at the deck). Trolley clamp is unchanged.
+    const yy = Math.min(+y, kR.max);
     hook.position.y = yy;
-    const sy = clamp(-yy / ropeM, hR.min, hR.max);
+    const sy = Math.max(-yy / ropeM, hR.min);
     hoist.scale.set(hoist.scale.x || 1, sy, hoist.scale.z || 1);
     s.hookY = yy;
     s.hoistSy = sy;
@@ -451,8 +475,8 @@ export function createHallStack(THREE) {
     const k = ease(u);
     attachSections(SU && SU.T && SU.T.root);
     if (T.sections) T.sections.visible = true;
-    const hookMax = (hallCrane.ranges && hallCrane.ranges.hook && hallCrane.ranges.hook.max) || -0.05;
-    const hookMin = (hallCrane.ranges && hallCrane.ranges.hook && hallCrane.ranges.hook.min) || -9;
+    const hookMax = HOOK_RAISED_Y;
+    const hookCradle = HOOK_CRADLE_Y;
 
     if (phase === 'st_enter') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
@@ -473,19 +497,20 @@ export function createHallStack(THREE) {
         if (BST.setCollar) BST.setCollar(1);
       }
       setStacked(0);
-      // Hook travels the full legal rope (9 m). The cradle is seated on the ST at the end
-      // (the hook cannot reach the deck; travel lower than -9 was not swept).
-      craneOverST(lerp(hookMax, hookMin, k));
+      // Hook lowers from the raised point onto the ST deck (hookY −58.55, scale ≈ 6.51).
+      craneOverST(lerp(hookMax, hookCradle, k));
     } else if (phase === 'stack') {
       placeST(BUILD_X);
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
       if (BST && BST.T && BST.T.cradle) BST.T.cradle.visible = true;
       if (BST && BST.setCollar) BST.setCollar(1);
-      setStacked(Math.round(lerp(0, 11, k)));
       setBayA(true, 1, 1);
-      // Hook works within range and finishes at the section-12 hook height (−0.05 → bottom 58.75).
-      const hk = k < 0.85 ? lerp(hookMin, hookMax, k / 0.85) : hookMax;
-      craneOverST(hk);
+      // Hook visits each section's place height, starting from the deck and ending at
+      // the designed section-12 hook point (−0.05).
+      const t = k * 11;
+      setStacked(Math.round(t));
+      const i0 = Math.floor(t), i1 = Math.min(11, i0 + 1), f = t - i0;
+      craneOverST(lerp(hookYForStacked(i0), hookYForStacked(i1), f));
     } else if (phase === 'collar_close') {
       placeST(BUILD_X);
       setBayA(true, 1, 1);
@@ -582,6 +607,8 @@ export function createHallStack(THREE) {
       SLEW_STAND, SLEW_LANE, TROLLEY_STAND, TROLLEY_LANE, HOIST_HANG,
       RIG_Y0, RIG_Y1, RIG_PARK_Y, SLEW_PIVOT, SEC_NAMES, SEC_SEATS,
       CRANE_FALLBACK, TROLLEY_GIRDER_X, HOOK_ROPE_M,
+      HOOK_TROLLEY_Y, HOOK_LEN, HOOK_RAISED_Y, HOOK_CRADLE_Y,
+      hookYForBottom, sectionTopY, hookYForStacked,
     },
   };
 }
