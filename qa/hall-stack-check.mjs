@@ -1,15 +1,16 @@
-// gc/transporter: door60 r3 staging + sections, Lv30 + ?hallstack=1 only. Hall crane is a stub.
+// gc/transporter: door60 Lv30 hall 25bec08a + real HB30 crane + staging/sections (Lv30 + ?hallstack=1).
 import { chromium } from 'playwright-core';
 import fs from 'fs';
 
-const NEW = +(process.env.NEW || 8971);
+const NEW = +(process.env.NEW || 8975);
+const OLD = +(process.env.OLD || 8976);
 const STILLS = process.env.STILLS || '/workspace/transporter/stills';
 const OUT = process.env.OUT || '/workspace/transporter/reg';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const recs = [];
 function rec(name, pass, ev) {
   recs.push({ name, pass: !!pass, ev });
-  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name} — ${JSON.stringify(ev).slice(0, 900)}`);
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name} — ${JSON.stringify(ev).slice(0, 1100)}`);
 }
 
 const browser = await chromium.launch({
@@ -17,33 +18,8 @@ const browser = await chromium.launch({
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--mute-audio', '--ignore-gpu-blocklist'],
 });
 
-
-function aabbY(obj) {
-  if (!obj) return null;
-  let minY = Infinity, maxY = -Infinity;
-  const Vec = obj.position.constructor;
-  obj.updateWorldMatrix(true, true);
-  obj.traverse((m) => {
-    if (!m.isMesh || !m.geometry) return;
-    const g = m.geometry;
-    if (!g.boundingBox) g.computeBoundingBox();
-    const b = g.boundingBox;
-    const pts = [[b.min.x,b.min.y,b.min.z],[b.min.x,b.min.y,b.max.z],[b.min.x,b.max.y,b.min.z],[b.min.x,b.max.y,b.max.z],[b.max.x,b.min.y,b.min.z],[b.max.x,b.min.y,b.max.z],[b.max.x,b.max.y,b.min.z],[b.max.x,b.max.y,b.max.z]];
-    for (const p of pts) {
-      const v = new Vec(p[0], p[1], p[2]).applyMatrix4(m.matrixWorld);
-      if (v.y < minY) minY = v.y;
-      if (v.y > maxY) maxY = v.y;
-    }
-  });
-  return isFinite(minY) ? [+minY.toFixed(3), +maxY.toFixed(3)] : null;
-}
-function findDoor(root) {
-  if (!root) return null;
-  return root.getObjectByName('HB01_DoorSide') || root.getObjectByName('HB30_DoorSide') || root.getObjectByName('HB20_DoorSide');
-}
-
-async function boot(port, extra = '') {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+async function boot(port, extra = '', vp = { width: 390, height: 844 }, dpr = 2) {
+  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: dpr, isMobile: vp.width < 800, hasTouch: true });
   const page = await ctx.newPage();
   const errs = [];
   page.on('pageerror', (e) => errs.push(String(e.message || e).slice(0, 300)));
@@ -64,42 +40,17 @@ async function boot(port, extra = '') {
   return { page, ctx, errs };
 }
 
-function snap(page, file, look) {
-  return page.evaluate(async ({ file, look }) => {
-    const p = window.__ps3d, cam = p.camera || p.cam;
-    if (!cam) return null;
-    const [lx, ly, lz] = look.target;
-    cam.position.set(look.cam[0], look.cam[1], look.cam[2]);
-    cam.lookAt(lx, ly, lz);
-    cam.updateMatrixWorld(true);
-    p.renderer.render(p.scene, cam);
-    const url = p.renderer.domElement.toDataURL('image/jpeg', 0.85);
-    return { url, look };
-  }, { file, look }).then((r) => {
-    if (!r || !r.url) return { file, ok: false };
-    const b64 = r.url.replace(/^data:image\/jpeg;base64,/, '');
-    fs.mkdirSync(STILLS, { recursive: true });
-    fs.writeFileSync(file, Buffer.from(b64, 'base64'));
-    return { file, ok: true, bytes: fs.statSync(file).size };
-  });
+function hallRoot(p) {
+  return (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
 }
-
-const CAM = {
-  staging: { cam: [700, 45, 80], target: [726, 15, 10] },
-  hall: { cam: [740, 40, 70], target: [800, 20, -8] },
-  door: { cam: [680, 30, 40], target: [760, 15, -8] },
-  stack: { cam: [760, 35, 50], target: [800, 20, -8] },
-  takeover: { cam: [680, 40, 70], target: [726, 15, 10] },
-};
 
 async function sceneFlags(page) {
   return page.evaluate(() => {
     const p = window.__ps3d;
-    const HS = p.HS;
-    const names = [];
-    p.scene.traverse((o) => { if (o.name === 'Staging_R3_Root' || o.name === 'Booster_Sections_HR3' || o.name === 'BS3_Fixed') names.push([o.name, !!o.visible, o.parent && o.parent.name]); });
     const hallRoot = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
-    const door = hallRoot && (hallRoot.getObjectByName('HB01_DoorSide') || hallRoot.getObjectByName('HB30_DoorSide') || hallRoot.getObjectByName('HB20_DoorSide'));
+    const names = [];
+    p.scene.traverse((o) => { if (o.name === 'Staging_R3_Root' || o.name === 'Booster_Sections_HR3' || o.name === 'BS3_Fixed') names.push([o.name, !!o.visible]); });
+    const door = hallRoot && (hallRoot.getObjectByName('HB30_DoorSide') || hallRoot.getObjectByName('HB20_DoorSide') || hallRoot.getObjectByName('HB01_DoorSide'));
     const aabbY = (obj) => {
       if (!obj) return null;
       let minY = Infinity, maxY = -Infinity;
@@ -107,8 +58,7 @@ async function sceneFlags(page) {
       obj.updateWorldMatrix(true, true);
       obj.traverse((m) => {
         if (!m.isMesh || !m.geometry) return;
-        const g = m.geometry;
-        if (!g.boundingBox) g.computeBoundingBox();
+        const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
         const b = g.boundingBox;
         const pts = [[b.min.x,b.min.y,b.min.z],[b.min.x,b.min.y,b.max.z],[b.min.x,b.max.y,b.min.z],[b.min.x,b.max.y,b.max.z],[b.max.x,b.min.y,b.min.z],[b.max.x,b.min.y,b.max.z],[b.max.x,b.max.y,b.min.z],[b.max.x,b.max.y,b.max.z]];
         for (const pt of pts) {
@@ -118,162 +68,245 @@ async function sceneFlags(page) {
       });
       return isFinite(minY) ? [+minY.toFixed(3), +maxY.toFixed(3)] : null;
     };
-    let doorY = aabbY(door), doorMorph = null, doorName = door && door.name;
-    if (door) {
-      const mesh = door.isMesh ? door : (() => { let m = null; door.traverse((o) => { if (!m && o.isMesh) m = o; }); return m; })();
-      if (mesh && mesh.morphTargetDictionary) doorMorph = { dict: mesh.morphTargetDictionary, inf: mesh.morphTargetInfluences && [...mesh.morphTargetInfluences] };
+    const morph = (node, key) => {
+      let v = null;
+      node && node.traverse((m) => {
+        const d = m.morphTargetDictionary, inf = m.morphTargetInfluences;
+        if (v == null && d && inf && key in d) v = inf[d[key]];
+      });
+      return v;
+    };
+    // Lintel underside near the west door (hall-local x ≈ −38, y > 50).
+    let lintel = null;
+    const stat = hallRoot && hallRoot.getObjectByName('HB30_Static');
+    if (stat) {
+      let lo = Infinity;
+      const Vec = stat.position.constructor;
+      stat.updateWorldMatrix(true, true);
+      stat.traverse((m) => {
+        if (!m.isMesh || !m.geometry) return;
+        const pos = m.geometry.getAttribute('position'); if (!pos) return;
+        const v = new Vec();
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          const lx = v.x - 800; // hall is at world x 800
+          if (lx > -42 && lx < -34 && v.z > -20 && v.z < 20 && v.y > 50 && v.y < 70 && v.y < lo) lo = v.y;
+        }
+      });
+      if (isFinite(lo)) lintel = +lo.toFixed(3);
     }
-    const hallUrl = p.shipyardV3 && p.shipyardV3.hallUrl;
+    const countHall = () => {
+      if (!hallRoot) return null;
+      let draws = 0, tris = 0;
+      hallRoot.traverse((o) => {
+        let vis = true; for (let n = o; n; n = n.parent) if (n.visible === false) { vis = false; break; }
+        if (!vis || !o.isMesh || !o.geometry) return;
+        const g = o.geometry;
+        const n = g.index ? g.index.count / 3 : (g.getAttribute('position')?.count || 0) / 3;
+        tris += n * (o.isInstancedMesh ? o.count : 1);
+        draws += Array.isArray(o.material) ? o.material.length : 1;
+      });
+      return { draws, tris: Math.round(tris) };
+    };
+    const crane = {
+      girder: !!(hallRoot && hallRoot.getObjectByName('HB30_CraneGirder')),
+      trolley: !!(hallRoot && hallRoot.getObjectByName('HB30_Trolley')),
+      hoist: !!(hallRoot && hallRoot.getObjectByName('HB30_Hoist')),
+      hook: !!(hallRoot && hallRoot.getObjectByName('HB30_Hook')),
+    };
     const st = p.SU && p.SU.T && p.SU.T.root;
-    const stPos = st ? st.position.toArray().map((v) => +v.toFixed(3)) : null;
     return {
-      names, hallUrl, doorName, doorY, doorMorph,
-      bayLv: p.BAY && p.BAY.lvNow ? p.BAY.lvNow() : (p.HS && p.HS.T && p.HS.T.dep && p.HS.T.dep.bayLv),
-      hs: HS ? HS.info() : null,
-      stPos, armPose: p.SU && p.SU.T && p.SU.T.armPose,
+      names, hallUrl: p.shipyardV3 && p.shipyardV3.hallUrl,
+      doorName: door && door.name, doorY: aabbY(door), doorSide: morph(door, 'SideOpen'),
+      lintel,
+      hallDraws: countHall(),
+      crane,
+      hs: p.HS ? p.HS.info() : null,
+      stPos: st ? st.position.toArray().map((v) => +v.toFixed(3)) : null,
+      armPose: p.SU && p.SU.T && p.SU.T.armPose,
       collar: p.BST && p.BST.info && p.BST.info().collar,
     };
   });
 }
 
-// 1) no flag, default level — must not load staging
+async function snap(page, file, look) {
+  const r = await page.evaluate((look) => {
+    const p = window.__ps3d, cam = p.camera || p.cam;
+    if (!cam) return null;
+    cam.aspect = look.aspect || (1280 / 800);
+    cam.updateProjectionMatrix();
+    cam.position.set(look.cam[0], look.cam[1], look.cam[2]);
+    cam.lookAt(look.target[0], look.target[1], look.target[2]);
+    cam.updateMatrixWorld(true);
+    if (p.renderer.setSize) p.renderer.setSize(look.w || 1280, look.h || 800, false);
+    p.renderer.render(p.scene, cam);
+    return p.renderer.domElement.toDataURL('image/jpeg', 0.88);
+  }, look);
+  if (!r) return { file, ok: false };
+  fs.mkdirSync(STILLS, { recursive: true });
+  fs.writeFileSync(file, Buffer.from(r.replace(/^data:image\/jpeg;base64,/, ''), 'base64'));
+  return { file, ok: true, bytes: fs.statSync(file).size };
+}
+
+// ---------- Lv1–19 / Lv20 / Lv30 normal (no hallstack) vs baseline ----------
 const A = await boot(NEW, '');
 const a = await sceneFlags(A.page);
 rec('boot no flag: no page errors', A.errs.length === 0, A.errs);
-rec('boot no flag: staging/sections not in the scene', !a.names.length && !(a.hs && a.hs.ready) && !(a.hs && a.hs.shown), { names: a.names, ready: a.hs && a.hs.ready, shown: a.hs && a.hs.shown });
+rec('boot no flag (Lv1-19 hall): staging not loaded, hall is lv19',
+  !a.names.length && /fd5332aa/.test(a.hallUrl || '') && !(a.hs && a.hs.shown),
+  { hallUrl: a.hallUrl, names: a.names, draws: a.hallDraws });
+const aErrs = A.errs;
 await A.ctx.close();
 
-// 2) baylv=20, no flag
+const Aold = await boot(OLD, '');
+const ao = await sceneFlags(Aold.page);
+rec('Lv1-19 hall URL matches main (fd5332aa)',
+  /fd5332aa/.test(a.hallUrl || '') && a.hallUrl === ao.hallUrl,
+  { new: a.hallUrl, old: ao.hallUrl, drawsNew: a.hallDraws, drawsOld: ao.hallDraws });
+await Aold.ctx.close();
+
 const B = await boot(NEW, '&baylv=20');
 const b = await sceneFlags(B.page);
-rec('baylv=20 no flag: no staging, hall is lv20', !b.names.length && /b3e5d7a3/.test(b.hallUrl || '') && !(b.hs && b.hs.shown), { hallUrl: b.hallUrl, names: b.names, shown: b.hs && b.hs.shown });
+const Bold = await boot(OLD, '&baylv=20');
+const bo = await sceneFlags(Bold.page);
+rec('baylv=20 no flag: no staging, hall is lv20 and matches main (b3e5d7a3)',
+  !b.names.length && /b3e5d7a3/.test(b.hallUrl || '') && b.hallUrl === bo.hallUrl
+  && b.hallDraws && bo.hallDraws && b.hallDraws.draws === bo.hallDraws.draws && b.hallDraws.tris === bo.hallDraws.tris
+  && !b.crane.girder,
+  { hallUrl: b.hallUrl, old: bo.hallUrl, drawsNew: b.hallDraws, drawsOld: bo.hallDraws, crane: b.crane });
 await B.ctx.close();
+await Bold.ctx.close();
 
-// 3) baylv=30, no flag — hall lv30, no staging, record door height
 const C = await boot(NEW, '&baylv=30');
+await C.page.waitForFunction(() => /25bec08a|da8cad5d/.test((window.__ps3d?.shipyardV3 && window.__ps3d.shipyardV3.hallUrl) || ''), null, { timeout: 60000 }).catch(() => {});
+await sleep(400);
 const c = await sceneFlags(C.page);
-rec('baylv=30 no flag: no staging, hall is lv30', !c.names.length && /da8cad5d/.test(c.hallUrl || '') && !(c.hs && c.hs.shown), { hallUrl: c.hallUrl, names: c.names, doorY: c.doorY, doorName: c.doorName });
-const doorY30 = c.doorY;
+const Cold = await boot(OLD, '&baylv=30');
+const co = await sceneFlags(Cold.page);
+rec('Lv30 normal play: hall is 25bec08a (not da8cad5d), 22 draws; no staging; no page errors',
+  C.errs.length === 0 && /25bec08a/.test(c.hallUrl || '') && !c.names.length && !(c.hs && c.hs.shown)
+  && c.hallDraws && c.hallDraws.draws === 22 && c.crane.girder && c.crane.trolley && c.crane.hoist && c.crane.hook,
+  { hallUrl: c.hallUrl, draws: c.hallDraws, crane: c.crane, errs: C.errs, doorSide: c.doorSide, doorY: c.doorY });
+rec('Lv30 normal play: west door starts closed (syZeroMorphs), SideOpen key present; baseline main was da8cad5d / 18 draws',
+  (c.doorSide === 0 || c.doorSide === 0.0) && c.doorName === 'HB30_DoorSide'
+  && /da8cad5d/.test(co.hallUrl || '') && co.hallDraws && co.hallDraws.draws === 18,
+  { newDoor: c.doorSide, newDoorY: c.doorY, newDraws: c.hallDraws, oldUrl: co.hallUrl, oldDraws: co.hallDraws, oldDoor: co.doorSide, oldDoorY: co.doorY });
+
+const doorAnim = await C.page.evaluate(() => {
+  const p = window.__ps3d;
+  const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
+  const play = (name, snap) => {
+    const a = p.shipyardV3 && p.shipyardV3.clips && p.shipyardV3.clips[name];
+    if (a) { const sib = name.endsWith('_Open') ? name.replace('_Open', '_Close') : name.replace('_Close', '_Open');
+      const other = p.shipyardV3.clips[sib]; if (other) { other.stop(); other.enabled = false; }
+      a.reset(); a.enabled = true; a.paused = !!snap; a.play();
+      if (snap) { a.time = a.getClip().duration; a.paused = true; if (p.shipyardV3.mx) p.shipyardV3.mx.update(0); }
+      return true;
+    }
+    // morph fallback
+    const door = hall && hall.getObjectByName('HB30_DoorSide');
+    door && door.traverse((m) => { const d = m.morphTargetDictionary, inf = m.morphTargetInfluences; if (d && inf && 'SideOpen' in d) inf[d.SideOpen] = name.endsWith('_Open') ? 1 : 0; });
+    return !!door;
+  };
+  const before = (() => { const door = hall.getObjectByName('HB30_DoorSide'); let v = null; door.traverse((m) => { const d = m.morphTargetDictionary, inf = m.morphTargetInfluences; if (v == null && d && 'SideOpen' in d) v = inf[d.SideOpen]; }); return v; })();
+  play('DoorSide_Open', true);
+  const open = (() => { const door = hall.getObjectByName('HB30_DoorSide'); let v = null; door.traverse((m) => { const d = m.morphTargetDictionary, inf = m.morphTargetInfluences; if (v == null && d && 'SideOpen' in d) v = inf[d.SideOpen]; }); return v; })();
+  play('DoorSide_Close', true);
+  const closed = (() => { const door = hall.getObjectByName('HB30_DoorSide'); let v = null; door.traverse((m) => { const d = m.morphTargetDictionary, inf = m.morphTargetInfluences; if (v == null && d && 'SideOpen' in d) v = inf[d.SideOpen]; }); return v; })();
+  return { before, open, closed, hasOpen: !!(p.shipyardV3 && p.shipyardV3.clips && p.shipyardV3.clips.DoorSide_Open), hasClose: !!(p.shipyardV3 && p.shipyardV3.clips && p.shipyardV3.clips.DoorSide_Close) };
+});
+rec('Lv30 normal play: DoorSide_Open / _Close clips still drive the SideOpen key',
+  doorAnim.hasOpen && doorAnim.hasClose && doorAnim.open === 1 && doorAnim.closed === 0,
+  doorAnim);
+
+const stillLv30 = await snap(C.page, `${STILLS}/hall_lv30_normal.jpg`, { cam: [680, 80, 160], target: [800, 25, 10] });
+rec('still hall_lv30_normal.jpg', stillLv30.ok && stillLv30.bytes > 2000, stillLv30);
 await C.ctx.close();
 
-// 4) hallstack=1 but baylv=20 — still no staging
+const stillLv20 = await (async () => {
+  const P = await boot(NEW, '&baylv=20', { width: 1280, height: 800 }, 1);
+  const s = await snap(P.page, `${STILLS}/hall_lv20.jpg`, { cam: [680, 80, 160], target: [800, 25, 10] });
+  await P.ctx.close();
+  return s;
+})();
+rec('still hall_lv20.jpg', stillLv20.ok && stillLv20.bytes > 2000, stillLv20);
+await Cold.ctx.close();
+
+// hallstack=1 at lv20 still unloaded
 const D = await boot(NEW, '&hallstack=1&baylv=20');
 const d = await sceneFlags(D.page);
-rec('hallstack=1 at lv20: staging stays unloaded (Lv30-only)', !d.names.length && /b3e5d7a3/.test(d.hallUrl || '') && !(d.hs && d.hs.shown), { hallUrl: d.hallUrl, names: d.names, wanted: d.hs && d.hs.wanted });
+rec('hallstack=1 at lv20: staging stays unloaded (Lv30-only)', !d.names.length && /b3e5d7a3/.test(d.hallUrl || '') && !(d.hs && d.hs.shown), { hallUrl: d.hallUrl, wanted: d.hs && d.hs.wanted });
 await D.ctx.close();
 
-// 5) hallstack=1 + baylv=30 — load and inspect
-const E = await boot(NEW, '&hallstack=1&baylv=30');
+// ---------- hallstack=1 + baylv=30 ----------
+const E = await boot(NEW, '&hallstack=1&baylv=30', { width: 1280, height: 800 }, 1);
 await E.page.waitForFunction(() => !!(window.__ps3d?.HS?.T?.ready || window.__ps3d?.HS?.T?.failed), null, { timeout: 180000 });
-await sleep(400);
+await E.page.waitForFunction(() => window.__ps3d?.HS?.hallCraneKind === 'hb30' || (window.__ps3d?.HS?.info && window.__ps3d.HS.info().hallCraneKind === 'hb30'), null, { timeout: 60000 }).catch(() => {});
+await sleep(500);
 const e = await sceneFlags(E.page);
 const hs = e.hs || {};
-rec('hallstack=1 at lv30: no page errors', E.errs.length === 0, E.errs);
-rec('hallstack=1 at lv30: staging 5ef88724 and sections e4cad380 loaded',
-  hs.ready && !hs.failed && hs.shown && /5ef88724/.test(hs.url || '') && hs.md5 === '5ef887249b8e15f87e207728eddaaddb'
-  && /e4cad380/.test(hs.sectionsUrl || '') && hs.sectionsMd5 === 'e4cad3808f0807e75abfb503f5e0fa5b',
-  { url: hs.url, md5: hs.md5, sectionsUrl: hs.sectionsUrl, sectionsMd5: hs.sectionsMd5, ready: hs.ready });
-rec('placement offset is +640 x (r3 pad-local vs game pad 640 / hall 800), lane z -8',
-  hs.offset && hs.offset.x === 640 && hs.offset.y === 0 && hs.offset.z === 0 && hs.laneZ === -8 && hs.buildX === 800 && hs.rolloutX === 700,
-  { offset: hs.offset, laneZ: hs.laneZ, buildX: hs.buildX, rolloutX: hs.rolloutX, pickupX: hs.pickupX });
-rec('staging idle draws/tris 39 / 8,152; chain nodes + BS3_Fixed present',
-  hs.staging && hs.staging.draws === 39 && hs.staging.tris === 8152 && hs.nodes && hs.nodes.slew && hs.nodes.trolley && hs.nodes.hoist && hs.nodes.rig && hs.nodes.stand && hs.nodes.secN === 11,
-  { staging: hs.staging, nodes: hs.nodes, sections: hs.sections });
-rec('west door height unchanged vs lv30 without the flag',
-  !!doorY30 && !!e.doorY && doorY30[0] === e.doorY[0] && doorY30[1] === e.doorY[1],
-  { baseline: doorY30, now: e.doorY, doorName: e.doorName, morph: e.doorMorph });
-
-const idleStill = await snap(E.page, `${STILLS}/hallstack_staging_idle.jpg`, CAM.staging);
-rec('still hallstack_staging_idle.jpg', idleStill.ok && idleStill.bytes > 2000, idleStill);
+rec('hallstack=1 at lv30: no page errors; staging 5ef88724 + sections e4cad380; hall 25bec08a',
+  E.errs.length === 0 && hs.ready && /5ef88724/.test(hs.url || '') && hs.md5 === '5ef887249b8e15f87e207728eddaaddb'
+  && /e4cad380/.test(hs.sectionsUrl || '') && /25bec08a/.test(e.hallUrl || ''),
+  { url: hs.url, md5: hs.md5, hallUrl: e.hallUrl, errs: E.errs, hallDraws: e.hallDraws });
+rec('placement offset +640 x, lane z -8, ST hall floor y 0.25 (not 0.30)',
+  hs.offset && hs.offset.x === 640 && hs.laneZ === -8 && hs.stY === 0.25 && hs.buildX === 800,
+  { offset: hs.offset, laneZ: hs.laneZ, stY: hs.stY, buildX: hs.buildX });
+rec('staging idle 39 / 8,152; hall 22 draws with real crane nodes',
+  hs.staging && hs.staging.draws === 39 && hs.staging.tris === 8152 && e.hallDraws && e.hallDraws.draws === 22
+  && e.crane.girder && hs.hallCraneKind === 'hb30',
+  { staging: hs.staging, hall: e.hallDraws, kind: hs.hallCraneKind, nodes: hs.nodes, crane: e.crane });
 
 const kin = await E.page.evaluate(() => {
-
-  const HS = window.__ps3d.HS, C = HS.consts, THREE = window.__ps3d.THREE;
-  const hook = (slew, tr) => HS.T ? { x: 62 + tr * Math.cos(slew), z: 28 - tr * Math.sin(slew) } : null;
-  HS.setStagingPose({ slew: C.SLEW_STAND, trolley: C.TROLLEY_STAND, hoistH: 20, rigY: 20, followHook: true });
-  const stand = HS.info().pose;
-  const hStand = hook(C.SLEW_STAND, C.TROLLEY_STAND);
-  HS.setStagingPose({ slew: C.SLEW_LANE, trolley: C.TROLLEY_LANE, hoistH: 10.5, rigY: 10.5, followHook: true });
-  const lane = HS.info().pose;
-  const hLane = hook(C.SLEW_LANE, C.TROLLEY_LANE);
-  const rigPar = HS.T.rig && HS.T.rig.parent && HS.T.rig.parent.name;
-  const hoistPar = HS.T.hoist && HS.T.hoist.parent && HS.T.hoist.parent.name;
-  const chain = [HS.T.mast && HS.T.mast.name, HS.T.slew && HS.T.slew.parent && HS.T.slew.parent.name, HS.T.trolley && HS.T.trolley.parent && HS.T.trolley.parent.name, HS.T.hoist && HS.T.hoist.parent && HS.T.hoist.parent.name];
-  HS.setStacked(11);
-  const all = HS.info();
-  HS.setStacked(0);
-  return { stand, lane, hStand, hLane, rigPar, hoistPar, chain, allDraws: all.sections, hoistTy20: stand.hoistTy, hoistSy20: stand.hoistSy };
+  const HS = window.__ps3d.HS, C = HS.consts, crane = HS.hallCrane;
+  const ranges = crane.ranges || {};
+  const rest = crane.get();
+  const restX = rest.trolleyX;
+  // First move must clamp 37.65 → 37.05
+  crane.set({ trolleyX: restX }); // triggers ensureInRange even if we set the rest value (clamped)
+  const afterClamp = crane.get();
+  crane.set({ girderZ: -8, trolleyX: -C.TROLLEY_GIRDER_X, hookY: -0.05 });
+  const high = crane.get();
+  crane.set({ hookY: -9 });
+  const low = crane.get();
+  const scaleOk = Math.abs(high.hoistSy - (0.05 / 9)) < 1e-3 && Math.abs(low.hoistSy - 1) < 1e-3;
+  const extras = {
+    girder: ranges.girder && { min: ranges.girder.min, max: ranges.girder.max },
+    trolley: ranges.trolley && { min: ranges.trolley.min, max: ranges.trolley.max, rest: ranges.trolley.rest },
+    hook: ranges.hook && { min: ranges.hook.min, max: ranges.hook.max },
+    hoist: ranges.hoist && { min: ranges.hoist.min, max: ranges.hoist.max },
+  };
+  crane.reset();
+  const back = crane.get();
+  return { rest, afterClamp, high, low, scaleOk, extras, back, kind: crane.kind };
 });
-rec('kinematics: hoist T.y=h and S.y=97.7-h; slew 0° hook at stand, 56.3° hook at lane; rig not parented to hoist',
-  kin.hoistTy20 === 20 && Math.abs(kin.hoistSy20 - 77.7) < 0.02
-  && Math.abs(kin.stand.rig[0] - 86) < 0.05 && Math.abs(kin.stand.rig[2] - 28) < 0.05
-  && Math.abs(kin.lane.rig[0] - 86) < 0.15 && Math.abs(kin.lane.rig[2] - (-8)) < 0.15
-  && kin.rigPar !== 'SG_Hoist' && kin.chain[1] === 'SG_CraneMast' && kin.chain[2] === 'SG_Slew' && kin.chain[3] === 'SG_Trolley'
-  && kin.allDraws && kin.allDraws.draws === 14,
+rec('crane ranges come from extras; trolley clamped to 37.05 before moving; hook scale.y = -hookY/9; reset restores rest 37.65',
+  kin.kind === 'hb30'
+  && kin.extras.girder && kin.extras.girder.min === -30.8 && kin.extras.girder.max === 18.5
+  && kin.extras.trolley && kin.extras.trolley.min === -37.05 && kin.extras.trolley.max === 37.05
+  && kin.extras.hook && kin.extras.hook.min === -9 && kin.extras.hook.max === -0.05
+  && Math.abs(kin.afterClamp.trolleyX - 37.05) < 1e-3
+  && kin.scaleOk
+  && Math.abs(kin.high.hookY + 0.05) < 1e-3 && Math.abs(kin.low.hookY + 9) < 1e-3
+  && Math.abs(kin.back.trolleyX - 37.65) < 1e-3,
   kin);
 
-const stub = await E.page.evaluate(() => {
-  const p = window.__ps3d, HS = p.HS;
-  const hall = (typeof p.hall === "function" ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
-  const names = [];
-  if (hall) hall.traverse((o) => { if (o.name) names.push(o.name); });
-  const movable = names.filter((n) => /Trolley|Hoist|Slew|Crane(?!Mast)/i.test(n) && !/^HB/.test(n));
-  const before = HS.info().hallCrane;
-  const doorBefore = (p.HS && p.HS.T, (() => {
-    const d = hall && (hall.getObjectByName('HB01_DoorSide') || hall.getObjectByName('HB30_DoorSide') || hall.getObjectByName('HB20_DoorSide'));
-    if (!d) return null;
-    let minY = Infinity, maxY = -Infinity; const Vec = d.position.constructor;
-    d.updateWorldMatrix(true, true);
-    d.traverse((m) => {
-      if (!m.isMesh || !m.geometry) return;
-      const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
-      const b = g.boundingBox;
-      for (const pt of [[b.min.x,b.min.y,b.min.z],[b.min.x,b.min.y,b.max.z],[b.min.x,b.max.y,b.min.z],[b.min.x,b.max.y,b.max.z],[b.max.x,b.min.y,b.min.z],[b.max.x,b.min.y,b.max.z],[b.max.x,b.max.y,b.min.z],[b.max.x,b.max.y,b.max.z]]) {
-        const v = new Vec(pt[0], pt[1], pt[2]).applyMatrix4(m.matrixWorld);
-        if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
-      }
-    });
-    return isFinite(minY) ? [+minY.toFixed(3), +maxY.toFixed(3)] : null;
-  })());
-  HS.hallCrane.set({ trolleyX: 12, hoistDz: 28.15 });
-  const after = HS.info().hallCrane;
-  const doorAfter = (hall && (() => {
-    const d = hall.getObjectByName('HB01_DoorSide') || hall.getObjectByName('HB30_DoorSide') || hall.getObjectByName('HB20_DoorSide');
-    if (!d) return null;
-    let minY = Infinity, maxY = -Infinity; const Vec = d.position.constructor;
-    d.updateWorldMatrix(true, true);
-    d.traverse((m) => {
-      if (!m.isMesh || !m.geometry) return;
-      const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
-      const b = g.boundingBox;
-      for (const pt of [[b.min.x,b.min.y,b.min.z],[b.min.x,b.min.y,b.max.z],[b.min.x,b.max.y,b.min.z],[b.min.x,b.max.y,b.max.z],[b.max.x,b.min.y,b.min.z],[b.max.x,b.min.y,b.max.z],[b.max.x,b.max.y,b.min.z],[b.max.x,b.max.y,b.max.z]]) {
-        const v = new Vec(pt[0], pt[1], pt[2]).applyMatrix4(m.matrixWorld);
-        if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
-      }
-    });
-    return isFinite(minY) ? [+minY.toFixed(3), +maxY.toFixed(3)] : null;
-  })());
-  return { movable, before, after, doorBefore, doorAfter, kind: after && after.kind };
-});
-rec('hall crane is a stub (no movable hall-crane node); set() stores trolleyX/hoistDz and does not change the door',
-  stub.kind === 'stub' && stub.after && stub.after.trolleyX === 12 && stub.after.hoistDz === 28.15
-  && JSON.stringify(stub.doorBefore) === JSON.stringify(stub.doorAfter) && stub.movable.length === 0,
-  stub);
+// sequence + hall setpieces
+const seq0 = await E.page.evaluate(() => { window.__ps3d.HS.play(); return window.__ps3d.HS.info(); });
+rec('sequence play() starts the driver', !!seq0.driving, { driving: seq0.driving, kind: seq0.hallCraneKind });
 
-// sequence stills + phase checks
 const phases = [
-  { phase: 'st_enter', u: 1, cam: 'hall', file: 'hallstack_st_enter.jpg', want: { arm: 'open', x: 800, stacked: 0 } },
-  { phase: 'cradle_lower', u: 1, cam: 'stack', file: 'hallstack_cradle_lower.jpg', want: { arm: 'open', x: 800, collar: 1, stacked: 0 } },
-  { phase: 'stack', u: 1, cam: 'stack', file: 'hallstack_sections_stacked.jpg', want: { stacked: 11, x: 800 } },
-  { phase: 'collar_close', u: 1, cam: 'stack', file: 'hallstack_collar_closed.jpg', want: { collar: 0, stacked: 11 } },
-  { phase: 'arms_loaded', u: 1, cam: 'hall', file: 'hallstack_arms_loaded.jpg', want: { arm: 'loaded', stacked: 11 } },
-  { phase: 'rollout', u: 1, cam: 'door', file: 'hallstack_rollout_west.jpg', want: { x: 700, arm: 'loaded' } },
-  { phase: 'takeover', u: 1, cam: 'takeover', file: 'hallstack_takeover_stand.jpg', want: { slew: 0 } },
+  { phase: 'st_enter', u: 1, file: 'hallstack_st_enter.jpg', cam: [680, 55, 130], target: [800, 18, -8], want: { arm: 'open', x: 800, y: 0.25, stacked: 0, door: 1, retract: 1, stackA: false } },
+  { phase: 'cradle_lower', u: 1, file: 'hallstack_cradle_lower.jpg', cam: [700, 40, 90], target: [800, 8, -8], want: { arm: 'open', x: 800, y: 0.25, collar: 1, stacked: 0, hookMin: true } },
+  { phase: 'stack', u: 1, file: 'hallstack_sections_stacked.jpg', cam: [700, 45, 110], target: [800, 22, -8], want: { stacked: 11, x: 800, hookMax: true } },
+  { phase: 'collar_close', u: 1, file: 'hallstack_collar_closed.jpg', cam: [700, 35, 80], target: [800, 8, -8], want: { collar: 0, stacked: 11 } },
+  { phase: 'arms_loaded', u: 1, file: 'hallstack_arms_loaded.jpg', cam: [700, 40, 100], target: [800, 16, -8], want: { arm: 'loaded', stacked: 11, y: 0.25 } },
+  { phase: 'rollout', u: 0.6, file: 'hallstack_rollout_west.jpg', cam: [620, 40, 90], target: [760, 18, -8], want: { arm: 'loaded', door: 1, stackA: false } },
+  { phase: 'rollout', u: 1, file: 'hallstack_door_open_596.jpg', cam: [640, 35, 40], target: [760, 30, -8], want: { door: 1, lintel: 59.6 } },
+  { phase: 'takeover', u: 1, file: 'hallstack_takeover_stand.jpg', cam: [600, 60, 140], target: [726, 18, 8], want: { slew: 0 } },
 ];
 
-const seq = await E.page.evaluate(() => window.__ps3d.HS.play() && window.__ps3d.HS.info().driving);
-rec('sequence play() starts the driver', !!seq, { driving: seq });
-
+let bayBAtEnter = null;
 for (const step of phases) {
   const ev = await E.page.evaluate((step) => {
     const p = window.__ps3d, HS = p.HS;
@@ -281,50 +314,87 @@ for (const step of phases) {
     p.renderer.render(p.scene, p.camera);
     const i = HS.info();
     const st = p.SU && p.SU.T && p.SU.T.root;
+    const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
+    // lintel
+    let lintel = null;
+    const stat = hall && hall.getObjectByName('HB30_Static');
+    if (stat) {
+      let lo = Infinity;
+      const Vec = stat.position.constructor;
+      stat.updateWorldMatrix(true, true);
+      stat.traverse((m) => {
+        if (!m.isMesh || !m.geometry) return;
+        const pos = m.geometry.getAttribute('position'); if (!pos) return;
+        const v = new Vec();
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          const lx = v.x - 800;
+          if (lx > -42 && lx < -34 && v.z > -20 && v.z < 20 && v.y > 50 && v.y < 70 && v.y < lo) lo = v.y;
+        }
+      });
+      if (isFinite(lo)) lintel = +lo.toFixed(3);
+    }
     return {
-      phase: i.phase, u: i.u, stacked: i.stacked, pose: i.pose,
+      phase: i.phase, u: i.u, stacked: i.stacked, pose: i.pose, crane: i.hallCrane, hallPose: i.hallPose,
       st: st ? st.position.toArray().map((v) => +v.toFixed(2)) : null,
       arm: p.SU && p.SU.T && p.SU.T.armPose,
       collar: p.BST && p.BST.T && p.BST.T.collar && +p.BST.T.collar.k.toFixed(3),
-      crane: i.hallCrane,
+      lintel,
     };
   }, step);
+  if (step.phase === 'st_enter' && ev.hallPose) bayBAtEnter = { decksB: ev.hallPose.decksB, weldersB: ev.hallPose.weldersB, stackB: ev.hallPose.stackB, frontB: ev.hallPose.frontB };
   const okArm = !step.want.arm || ev.arm === step.want.arm;
   const okX = step.want.x == null || (ev.st && Math.abs(ev.st[0] - step.want.x) < 0.6);
+  const okY = step.want.y == null || (ev.st && Math.abs(ev.st[1] - step.want.y) < 0.02);
   const okZ = ev.st && Math.abs(ev.st[2] - (-8)) < 0.6;
   const okStack = step.want.stacked == null || ev.stacked === step.want.stacked;
   const okCollar = step.want.collar == null || Math.abs((ev.collar ?? -1) - step.want.collar) < 0.05;
   const okSlew = step.want.slew == null || (ev.pose && Math.abs(ev.pose.slewDeg - step.want.slew) < 1);
-  rec(`phase ${step.phase}: ST on the z=-8 lane, expected pose`,
-    okArm && okX && okZ && okStack && okCollar && okSlew,
+  const okDoor = step.want.door == null || (ev.hallPose && ev.hallPose.doorSide === step.want.door);
+  const okRetr = step.want.retract == null || (ev.hallPose && ev.hallPose.decksA === step.want.retract && ev.hallPose.weldersA === step.want.retract);
+  const okSA = step.want.stackA == null || (ev.hallPose && ev.hallPose.stackA === step.want.stackA);
+  const okHookMin = !step.want.hookMin || (ev.crane && Math.abs(ev.crane.hookY + 9) < 0.02);
+  const okHookMax = !step.want.hookMax || (ev.crane && Math.abs(ev.crane.hookY + 0.05) < 0.02);
+  const okLintel = step.want.lintel == null || (ev.lintel != null && Math.abs(ev.lintel - step.want.lintel) < 0.05);
+  rec(`phase ${step.phase}@${step.u}: pose / door / crane`,
+    okArm && okX && okY && okZ && okStack && okCollar && okSlew && okDoor && okRetr && okSA && okHookMin && okHookMax && okLintel,
     ev);
-  const still = await snap(E.page, `${STILLS}/${step.file}`, CAM[step.cam]);
+  const still = await snap(E.page, `${STILLS}/${step.file}`, { cam: step.cam, target: step.target });
   rec(`still ${step.file}`, still.ok && still.bytes > 2000, still);
 }
 
-// restore park and confirm door still unchanged
-const doorEnd = await E.page.evaluate(() => {
-  const p = window.__ps3d;
-  p.HS.stop();
-  const hall = p.shipyardV3 && p.shipyardV3.hall;
-  const d = hall && (hall.getObjectByName('HB01_DoorSide') || hall.getObjectByName('HB30_DoorSide') || hall.getObjectByName('HB20_DoorSide'));
-  if (!d) return null;
-    let minY = Infinity, maxY = -Infinity; const Vec = d.position.constructor;
-    d.updateWorldMatrix(true, true);
-    d.traverse((m) => {
-      if (!m.isMesh || !m.geometry) return;
-      const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
-      const b = g.boundingBox;
-      for (const pt of [[b.min.x,b.min.y,b.min.z],[b.min.x,b.min.y,b.max.z],[b.min.x,b.max.y,b.min.z],[b.min.x,b.max.y,b.max.z],[b.max.x,b.min.y,b.min.z],[b.max.x,b.min.y,b.max.z],[b.max.x,b.max.y,b.min.z],[b.max.x,b.max.y,b.max.z]]) {
-        const v = new Vec(pt[0], pt[1], pt[2]).applyMatrix4(m.matrixWorld);
-        if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
-      }
-    });
-    return isFinite(minY) ? [+minY.toFixed(3), +maxY.toFixed(3)] : null;
+const bayBEnd = await E.page.evaluate(() => window.__ps3d.HS.info().hallPose);
+rec('Bay B left unchanged (BuildStackB visible, DecksB/WeldersB/FrontB morphs not driven by hall-stack)',
+  bayBAtEnter && bayBEnd && bayBEnd.stackB === true
+  && bayBAtEnter.decksB === bayBEnd.decksB && bayBAtEnter.weldersB === bayBEnd.weldersB && bayBAtEnter.frontB === bayBEnd.frontB,
+  { enter: bayBAtEnter, end: bayBEnd });
+
+// crane + stack still
+await E.page.evaluate(() => window.__ps3d.HS.goto('stack', 1));
+const stillCrane = await snap(E.page, `${STILLS}/hallstack_crane_over_stack.jpg`, { cam: [760, 50, 60], target: [800, 40, -8] });
+rec('still hallstack_crane_over_stack.jpg', stillCrane.ok && stillCrane.bytes > 2000, stillCrane);
+
+const seated = await E.page.evaluate(() => {
+  window.__ps3d.HS.goto('arms_loaded', 1);
+  const st = window.__ps3d.SU.T.root;
+  return st.position.toArray().map((v) => +v.toFixed(3));
 });
-rec('after stop(): west door height still matches the lv30 baseline (not faked / not raised)',
-  !!doorY30 && !!doorEnd && doorY30[0] === doorEnd[0] && doorY30[1] === doorEnd[1],
-  { baseline: doorY30, after: doorEnd });
+rec('ST seated on the hall floor at y 0.25', Math.abs(seated[1] - 0.25) < 1e-3 && Math.abs(seated[0] - 800) < 0.2, { st: seated });
+const stillSeat = await snap(E.page, `${STILLS}/hallstack_st_seated.jpg`, { cam: [740, 20, 40], target: [800, 6, -8] });
+rec('still hallstack_st_seated.jpg', stillSeat.ok && stillSeat.bytes > 2000, stillSeat);
+
+const idleStill = await snap(E.page, `${STILLS}/hallstack_staging_idle.jpg`, { cam: [520, 80, 160], target: [726, 20, 8] });
+// stop first for idle staging? current pose is arms_loaded. Take staging wide after stop so ST returns... stop doesn't move ST back. Snap anyway after goto idle.
+await E.page.evaluate(() => window.__ps3d.HS.stop());
+const idle2 = await snap(E.page, `${STILLS}/hallstack_staging_idle.jpg`, { cam: [520, 80, 160], target: [726, 20, 8] });
+rec('still hallstack_staging_idle.jpg', idle2.ok && idle2.bytes > 2000, idle2);
+
+const afterStop = await sceneFlags(E.page);
+rec('after stop(): west door closed again; BuildStackA visible; crane at authored rest; Bay B still untouched',
+  afterStop.hs && afterStop.hs.hallPose && afterStop.hs.hallPose.doorSide === 0 && afterStop.hs.hallPose.stackA === true
+  && afterStop.hs.hallCrane && Math.abs(afterStop.hs.hallCrane.trolleyX - 37.65) < 1e-3
+  && afterStop.hs.hallPose.stackB === true,
+  { pose: afterStop.hs && afterStop.hs.hallPose, crane: afterStop.hs && afterStop.hs.hallCrane, lintel: afterStop.lintel });
 
 await E.ctx.close();
 await browser.close();

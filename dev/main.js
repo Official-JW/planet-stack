@@ -17,7 +17,7 @@ import { createShipUpgrade, migrateShipUpgrade, shipUpgradeBusy, shipUpgradeStaf
 // --- gc/ship-upgrade (end) ---
 import { createPadMechazilla, PAD_MZ_URL, PAD_MZ_CAM, PAD_TOWER_LV, PAD_MZ_LV, PAD_TANKS_POS, padTowerSrc, mzBoardSeconds, mzDeboardSeconds } from './pad_mechazilla.mjs';   // gc/mzcrew: Lv10-19 ship tower, Lv20 r2t2 Mechazilla
 import { createBooster } from './booster.mjs';   // gc/mechazilla: booster r2 + upright ST-10B cradle (economy/unlock stay on gc2/bay-upgrades)
-import { createHallStack } from './hall_stack.mjs';   // door60 r3 staging + sections; Lv30 + ?hallstack=1 only, hall crane is a stub
+import { createHallStack } from './hall_stack.mjs';   // door60 r3 staging + sections; Lv30 + ?hallstack=1 only; hall crane uses HB30_* nodes
 
 window.__ps3d = window.__ps3d || {};   // QA hooks (filled in as modules load; see the end of the file)
 // ===== balance: all tuning lives here (Director may retune) =====
@@ -712,7 +712,7 @@ STATIONS.forEach((name, i) => {
 const DOCK = { pipeLaunchPad: [37.70, 0.66, 7.30] };   // Dock-local glTF; read from the GLB on load (the Launch Pad pipe joins here)
 const SY_HB_LV19_URL = '../dev/models/shipyard_hb01_lv19_b_fd5332aa.glb?v=fd5332aa';   // 0e223393 copy + east opening, rack/CV removed; md5 fd5332aa…; used wherever PS04 lv19 shows (bay < 20)
 const SY_HB_LV20_URL = '../dev/models/shipyard_hb01_lv20_c_b3e5d7a3.glb?v=b3e5d7a3';   // bay _c, md5 b3e5d7a3…; pocketed slat doors, no rack/CV
-const SY_HB_LV30_URL = '../dev/models/shipyard_hb01_lv30_c_da8cad5d.glb?v=da8cad5d';   // bay _c + extended roof, md5 da8cad5d…
+const SY_HB_LV30_URL = '../dev/models/shipyard_hb01_lv30_door60_25bec08a.glb?v=25bec08a';   // door60 Lv30 hall (drop-in for da8cad5d): 59.6 m west door, split crane, md5 25bec08a…
 const SY_HB_URL = SY_HB_LV19_URL;   // boot default: PS04 lv19 is on the hall below bay Lv20
 const SY_PS_LV19_URL = '../dev/models/shipyard_ps04_lv19_f3466e48.glb?v=f3466e48';   // PS04 r4b, md5 f3466e48…; meshopt
 const SY_PS_LV20_URL = '../dev/models/shipyard_ps04_lv20_lv30_c340036c.glb?v=c340036c';   // PS04 r4b for bay Lv20+, md5 c340036c…; meshopt
@@ -815,7 +815,8 @@ function sySyncBuildStack() {   // hide the stand rings on the bay the ST-10B is
   const busy = !!(typeof shipUpgradeBusy === 'function' && (shipUpgradeBusy(S) || (SU && SU.T && SU.T.carrying)));
   const bayB = !!(busy && S.upg && S.upg.bayB);
   const st = syHallStacks();
-  for (const n of st.A) n.visible = !(busy && !bayB);
+  const hallStack = !!(typeof HS !== 'undefined' && HS && HS.driving && HS.driving());
+  for (const n of st.A) n.visible = !((busy && !bayB) || hallStack);   // hide BuildStackA for a hall-stack drive-out too
   for (const n of st.B) n.visible = !(busy && bayB);
   SYV.stack = (st.A[0] || st.B[0] || null);
 }
@@ -897,6 +898,7 @@ function syLoadHall(lv = syPsLv()) {
     SYV.root.add(o); o.updateMatrixWorld(true);
     const mx = new THREE.AnimationMixer(o); stationMixers.push(mx);
     syBindHall(o, mx, g, want);
+    if (typeof syncHallStack === 'function') syncHallStack(lv);
     if (window.__ps3d.bldApply) { delete SYV.root.userData.bldDim; window.__ps3d.bldApply(SHIPI); }
     fitSite(SHIPI);
   }, undefined, (e) => { console.warn('Shipyard hall GLB failed', url, e); });
@@ -988,6 +990,7 @@ const CAM_OVERRIDE = {
   'fd5332aa': { glb: 'shipyard_hb01_lv19_b + PS04 lv19 (same Cam_Target / frame_w as 0e223393)', ct: { x: 9.5, y: 23.5, z: 107.0 }, frame_w: 87.5, frame_h: 180, phone: { ct: { x: 19 }, frame_w: 120 } },
   'b3e5d7a3': { glb: 'shipyard_hb01_lv20_c + PS04 lv20_lv30 (same Cam_Target / frame_w as 0e223393)', ct: { x: 9.5, y: 23.5, z: 107.0 }, frame_w: 87.5, frame_h: 180, phone: { ct: { x: 19 }, frame_w: 120 } },
   'da8cad5d': { glb: 'shipyard_hb01_lv30_c + PS04 lv20_lv30 (same Cam_Target / frame_w as 0e223393)', ct: { x: 9.5, y: 23.5, z: 107.0 }, frame_w: 87.5, frame_h: 180, phone: { ct: { x: 19 }, frame_w: 120 } },
+  '25bec08a': { glb: 'shipyard_hb01_lv30_door60 + PS04 lv20_lv30 (same Cam_Target / frame_w as da8cad5d / 0e223393)', ct: { x: 9.5, y: 23.5, z: 107.0 }, frame_w: 87.5, frame_h: 180, phone: { ct: { x: 19 }, frame_w: 120 } },
   '1042e767': { glb: 'launch_pad_game_lv1ship AA2 b8dc5b1 (cockpit window CW-1 + Engine_Ring_Mount; same Cam_Target/frame_w as db78a6f7)', ct: { x: 0, y: 4, z: -0.7 }, frame_w: 78.25,   // rest: FALLBACK only (Director 10/25 rest = padRestApply ship fit)
     load: { ct: { x: -5.2, y: 4.2, z: -0.4 }, frame_w: 35 } },   // Director 10:57 pad load camera: HAND FALLBACK, used only if padLoadFit fails. Fit of this GLB: ct (-5.2, 4.75, -0.5) W 34.0; these clear the 3% margin at 393×852 and 375×812
   // FINAL_PAD_SLOT (AA3 final v4 pad, crane at pad-local 3.5, 0, 8.32): ONE line here, keyed by its md5 8. Rest = the runtime ship fit (padRestApply); ct/frame_w only
@@ -2673,7 +2676,8 @@ function tickShipUpgrade(t = nowMs()) {
 }
 function syncHallStack(lv) {
   const bayLv = lv != null ? lv : (typeof BAY !== 'undefined' && BAY && BAY.lvNow ? BAY.lvNow() : 1);
-  HS.sync({ QD, loader, scene, bayLv, SU, BST });
+  const hall = (typeof SYV !== 'undefined' && SYV && SYV.hall) || null;
+  HS.sync({ QD, loader, scene, bayLv, SU, BST, hall, playClip: (typeof syPlayClip === 'function') ? syPlayClip : null });
   window.__ps3d.hallStack = HS.info();
 }
 function loadShipUpgrade() {

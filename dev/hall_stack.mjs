@@ -1,35 +1,43 @@
 // Door60 r3 hall-stack sequence (gc/transporter). Staging set + booster sections 02–12.
 // Off unless ?hallstack=1|play AND Shipyard Bay / hall is Lv30. Lv1–19 and Lv20 stay as on main.
-// The door60 Lv30 hall (raised west door + movable crane) is not delivered; do not fake hall art.
-// Hall crane is an abstract { trolleyX, hoistDz } interface with a stub that stores state only.
-// Placement: r3 is pad-local (Staging_R3_Root at origin, Shipyard_HB01 empty at blender (160,0,0)).
-// Game pad is at x=640, hall at x=800 (same 160 m). World = pad-local + (640, 0, 0). Lane z is
-// blender y=8 → glTF z=-8 (west-door centre), not PATH_Z=-13 (current pad↔bay crawler road).
+// Lv30 hall is shipyard_hb01_lv30_door60_25bec08a (drop-in for da8cad5d, all Lv30 players).
+// Hall crane uses the real HB30_CraneGirder / Trolley / Hoist / Hook nodes; ranges come from
+// each node's extras.lv30_movable. West door is the 59.6 m opening with the SideOpen key.
 
 export const STAGING_URL = '../dev/models/staging_set_door60r3_5ef88724.glb?v=5ef88724';
 export const STAGING_MD5 = '5ef887249b8e15f87e207728eddaaddb';
 export const SECTIONS_URL = '../dev/models/booster_sections_hr3_door60r3_e4cad380.glb?v=e4cad380';
 export const SECTIONS_MD5 = 'e4cad3808f0807e75abfb503f5e0fa5b';
 
-export const OFFSET = { x: 640, y: 0, z: 0 };   // derived: r3 pad origin 0 / hall 160 vs game pad 640 / hall 800
+export const OFFSET = { x: 640, y: 0, z: 0 };   // r3 pad origin 0 / hall 160 vs game pad 640 / hall 800
 export const LANE_Z = -8;                        // west-door / hall-stack lane (glTF)
 export const BUILD_X = 800;                      // r3 build spot pad-local 160
-export const ROLLOUT_X = 700;                    // r3 rollout end pad-local 60 (also CFG.shipyardCrawlerStopX)
-export const PICKUP_X = 726;                     // hook over lane P: pad-local 86
-export const ST_Y = -0.45;                       // same as SU.idle (Ship_Seat is 0.45)
+export const ROLLOUT_X = 700;                    // r3 rollout end pad-local 60
+export const PICKUP_X = 726;                     // staging hook over lane P: pad-local 86
+export const ST_Y = 0.25;                        // hall floor under bay A (not the 0.30 west-sill plate)
 
-export const SLEW_STAND = 0;                     // radians; jib +X over the stand Q
-export const SLEW_LANE = 56.3 * Math.PI / 180;   // over the ST lane P
+export const SLEW_STAND = 0;
+export const SLEW_LANE = 56.3 * Math.PI / 180;
 export const TROLLEY_STAND = 24.0;
 export const TROLLEY_LANE = 43.3;
-export const HOIST_HANG = 97.7;                  // rope top: T.y = h, S.y = 97.7 − h
+export const HOIST_HANG = 97.7;
 export const RIG_Y0 = 0;
-export const RIG_Y1 = 10.5;                      // driven range; authored park is 11.8
+export const RIG_Y1 = 10.5;
 export const RIG_PARK_Y = 11.8;
-export const SLEW_PIVOT = { x: 62, y: 0, z: 28 }; // pad-local, under Staging_R3_Root
+export const SLEW_PIVOT = { x: 62, y: 0, z: 28 };
 
 export const SEC_NAMES = Array.from({ length: 11 }, (_, i) => `HR3_Sec${String(i + 2).padStart(2, '0')}`);
-export const SEC_SEATS = Array.from({ length: 11 }, (_, i) => 4.5 * (i + 1)); // 4.5 … 49.5
+export const SEC_SEATS = Array.from({ length: 11 }, (_, i) => 4.5 * (i + 1));
+
+// Fallback ranges if extras are missing (same values as extras.lv30_movable on 25bec08a).
+export const CRANE_FALLBACK = {
+  girder: { min: -30.8, max: 18.5, rest: 18.5 },
+  trolley: { min: -37.05, max: 37.05, rest: 37.65 }, // rest 37.65 is 0.6 m past max; clamp to 37.05 before moving
+  hoist: { min: 0.005556, max: 1, rest: 1, ropeM: 9 },
+  hook: { min: -9.0, max: -0.05, rest: -9.0 },
+};
+export const TROLLEY_GIRDER_X = 5.25;            // girder hall-local x; trolley local x + 5.25 = hall-local x
+export const HOOK_ROPE_M = 9;
 
 const PHASES = ['idle', 'st_enter', 'cradle_lower', 'stack', 'collar_close', 'arms_loaded', 'rollout', 'takeover', 'done'];
 
@@ -58,21 +66,11 @@ function countMesh(root) {
 
 function ease(u) { return u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u); }
 function lerp(a, b, u) { return a + (b - a) * u; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-export function createHallCraneStub() {
-  const s = { trolleyX: 0, hoistDz: 0 };
-  return {
-    kind: 'stub',
-    setTrolleyX(x) { s.trolleyX = +x; },
-    setHoistDz(dz) { s.hoistDz = +dz; },
-    set(p) {
-      if (!p) return s;
-      if (p.trolleyX != null) s.trolleyX = +p.trolleyX;
-      if (p.hoistDz != null) s.hoistDz = +p.hoistDz;
-      return { ...s, kind: 'stub' };
-    },
-    get() { return { trolleyX: s.trolleyX, hoistDz: s.hoistDz, kind: 'stub' }; },
-  };
+function movableOf(node) {
+  const u = node && node.userData;
+  return (u && u.lv30_movable) || {};
 }
 
 export function hookXZ(slew, trolleyX) {
@@ -80,12 +78,150 @@ export function hookXZ(slew, trolleyX) {
   return { x: SLEW_PIVOT.x + trolleyX * c, z: SLEW_PIVOT.z - trolleyX * si };
 }
 
+export function createHallCraneStub() {
+  const s = { trolleyX: 0, hoistDz: 0, girderZ: null, hookY: null };
+  return {
+    kind: 'stub',
+    nodes: { girder: false, trolley: false, hoist: false, hook: false },
+    ranges: null,
+    setTrolleyX(x) { s.trolleyX = +x; },
+    setHoistDz(dz) { s.hoistDz = +dz; },
+    set(p) {
+      if (!p) return this.get();
+      if (p.trolleyX != null) s.trolleyX = +p.trolleyX;
+      if (p.hoistDz != null) s.hoistDz = +p.hoistDz;
+      if (p.girderZ != null) s.girderZ = +p.girderZ;
+      if (p.hookY != null) s.hookY = +p.hookY;
+      return this.get();
+    },
+    get() { return { ...s, kind: 'stub' }; },
+    reset() { s.trolleyX = 0; s.hoistDz = 0; s.girderZ = null; s.hookY = null; },
+  };
+}
+
+// Real HB30 crane. Ranges are read from extras.lv30_movable on each node.
+export function bindHallCrane(hall) {
+  if (!hall) return createHallCraneStub();
+  const girder = hall.getObjectByName('HB30_CraneGirder');
+  const trolley = hall.getObjectByName('HB30_Trolley');
+  const hoist = hall.getObjectByName('HB30_Hoist');
+  const hook = hall.getObjectByName('HB30_Hook');
+  if (!girder || !trolley || !hoist || !hook) return createHallCraneStub();
+
+  const gR = { ...CRANE_FALLBACK.girder, ...movableOf(girder) };
+  const tR = { ...CRANE_FALLBACK.trolley, ...movableOf(trolley) };
+  const hR = { ...CRANE_FALLBACK.hoist, ...movableOf(hoist) };
+  const kR = { ...CRANE_FALLBACK.hook, ...movableOf(hook) };
+  const ropeM = hR.ropeM || HOOK_ROPE_M;
+  const rest = {
+    girderZ: girder.position.z,
+    trolleyX: trolley.position.x,
+    hoistSy: hoist.scale.y,
+    hookY: hook.position.y,
+  };
+  let started = false;
+  const s = { trolleyX: trolley.position.x, hoistDz: 0, girderZ: girder.position.z, hookY: hook.position.y };
+
+  function ensureInRange() {
+    if (started) return;
+    started = true;
+    // Rest trolley (37.65 / world 202.9 in r3) sits 0.6 m past max 37.05 / 202.3. Clamp before the first move.
+    trolley.position.x = clamp(trolley.position.x, tR.min, tR.max);
+    s.trolleyX = trolley.position.x;
+  }
+  function setGirderZ(z) {
+    ensureInRange();
+    girder.position.z = clamp(+z, gR.min, gR.max);
+    s.girderZ = girder.position.z;
+  }
+  function setTrolleyX(x) {
+    ensureInRange();
+    trolley.position.x = clamp(+x, tR.min, tR.max);
+    s.trolleyX = trolley.position.x;
+  }
+  function setHookY(y) {
+    const yy = clamp(+y, kR.min, kR.max);
+    hook.position.y = yy;
+    const sy = clamp(-yy / ropeM, hR.min, hR.max);
+    hoist.scale.set(hoist.scale.x || 1, sy, hoist.scale.z || 1);
+    s.hookY = yy;
+    s.hoistSy = sy;
+  }
+
+  return {
+    kind: 'hb30',
+    nodes: { girder: true, trolley: true, hoist: true, hook: true },
+    ranges: { girder: gR, trolley: tR, hoist: hR, hook: kR, ropeM },
+    rest: { ...rest },
+    objects: { girder, trolley, hoist, hook },
+    setTrolleyX,
+    setGirderZ,
+    setHookY,
+    setHoistDz(dz) {           // 28.15 = hook raised (max), 0 = hook at the foot of the 9 m rope
+      const u = clamp(+dz / 28.15, 0, 1);
+      setHookY(lerp(kR.min, kR.max, u));
+      s.hoistDz = +dz;
+    },
+    set(p) {
+      if (!p) return this.get();
+      if (p.girderZ != null) setGirderZ(p.girderZ);
+      if (p.trolleyX != null) setTrolleyX(p.trolleyX);
+      if (p.hookY != null) setHookY(p.hookY);
+      else if (p.hoistDz != null) this.setHoistDz(p.hoistDz);
+      return this.get();
+    },
+    get() {
+      return {
+        kind: 'hb30',
+        trolleyX: +trolley.position.x.toFixed(4),
+        girderZ: +girder.position.z.toFixed(4),
+        hookY: +hook.position.y.toFixed(4),
+        hoistSy: +hoist.scale.y.toFixed(5),
+        hoistDz: s.hoistDz,
+        started,
+      };
+    },
+    reset() {
+      started = false;
+      girder.position.z = rest.girderZ;
+      trolley.position.x = rest.trolleyX;   // authored rest, even if it is past the range end
+      hoist.scale.y = rest.hoistSy;
+      hook.position.y = rest.hookY;
+      s.trolleyX = rest.trolleyX;
+      s.girderZ = rest.girderZ;
+      s.hookY = rest.hookY;
+      s.hoistDz = 0;
+    },
+  };
+}
+
+function setMorph(root, nodeName, key, value) {
+  const n = root && root.getObjectByName(nodeName);
+  if (!n) return false;
+  let ok = false;
+  n.traverse((m) => {
+    const d = m.morphTargetDictionary, inf = m.morphTargetInfluences;
+    if (d && inf && key in d) { inf[d[key]] = value; ok = true; }
+  });
+  return ok;
+}
+function morphOf(root, nodeName, key) {
+  const n = root && root.getObjectByName(nodeName);
+  let v = null;
+  n && n.traverse((m) => {
+    const d = m.morphTargetDictionary, inf = m.morphTargetInfluences;
+    if (v == null && d && inf && key in d) v = inf[d[key]];
+  });
+  return v;
+}
+
 export function createHallStack(THREE) {
-  const hallCrane = createHallCraneStub();
+  let hallCrane = createHallCraneStub();
   const T = {
     ready: false, failed: false, loading: 0, shown: false, driving: false,
     staging: null, sections: null, secs: {},
     mast: null, slew: null, trolley: null, hoist: null, rig: null, stand: null,
+    hall: null,
     phase: 'idle', u: 0, autoPlay: false,
     dep: null,
   };
@@ -130,11 +266,46 @@ export function createHallStack(THREE) {
     T.sections.rotation.set(0, 0, 0);
   }
 
-  function placeST(x, z = LANE_Z) {
+  function placeST(x, z = LANE_Z, y = ST_Y) {
     const SU = T.dep && T.dep.SU;
-    if (SU && SU.place) SU.place(x, ST_Y, z);
-    else if (SU && SU.T && SU.T.root) SU.T.root.position.set(x, ST_Y, z);
+    if (SU && SU.place) SU.place(x, y, z);
+    else if (SU && SU.T && SU.T.root) SU.T.root.position.set(x, y, z);
     if (SU && SU.T && SU.T.root) SU.T.root.rotation.y = 0;
+  }
+
+  // West door SideOpen, DecksA/WeldersA DecksRetract, hide BuildStackA. Bay B is left alone.
+  function setBayA(on, doorK, retractK) {
+    const hall = T.hall;
+    if (!hall) return;
+    const stackA = hall.getObjectByName('HB30_BuildStackA');
+    if (stackA) stackA.visible = !on;
+    setMorph(hall, 'HB30_DoorSide', 'SideOpen', on ? (doorK == null ? 1 : doorK) : 0);
+    const r = on ? (retractK == null ? 1 : retractK) : 0;
+    setMorph(hall, 'HB30_DecksA', 'DecksRetract', r);
+    setMorph(hall, 'HB30_WeldersA', 'DecksRetract', r);
+  }
+
+  function hallPose() {
+    const hall = T.hall;
+    if (!hall) return null;
+    const a = hall.getObjectByName('HB30_BuildStackA');
+    const b = hall.getObjectByName('HB30_BuildStackB');
+    return {
+      doorSide: morphOf(hall, 'HB30_DoorSide', 'SideOpen'),
+      decksA: morphOf(hall, 'HB30_DecksA', 'DecksRetract'),
+      weldersA: morphOf(hall, 'HB30_WeldersA', 'DecksRetract'),
+      decksB: morphOf(hall, 'HB30_DecksB', 'DecksRetract'),
+      weldersB: morphOf(hall, 'HB30_WeldersB', 'DecksRetract'),
+      frontA: morphOf(hall, 'HB30_DoorFrontA', 'FrontAOpen'),
+      frontB: morphOf(hall, 'HB30_DoorFrontB', 'FrontBOpen'),
+      stackA: a ? !!a.visible : null,
+      stackB: b ? !!b.visible : null,
+    };
+  }
+
+  function craneOverST(hookY) {
+    // ST at hall-local (0, 0.25, -8): girder z = -8, trolley local x = 0 - 5.25
+    hallCrane.set({ girderZ: LANE_Z, trolleyX: -TROLLEY_GIRDER_X, hookY });
   }
 
   function bindStaging(gltf) {
@@ -154,7 +325,6 @@ export function createHallStack(THREE) {
     if (!T.slew || !T.trolley || !T.hoist || !T.rig || !T.stand) {
       throw new Error('staging set missing SG_Slew / SG_Trolley / SG_Hoist / SG_Rig / BS3_Fixed');
     }
-    // Park over the stand, rig raised (authored park height). Stand mesh stays fixed.
     setStagingPose({ slew: SLEW_STAND, trolley: TROLLEY_STAND, hoistH: RIG_PARK_Y, rigY: RIG_PARK_Y, followHook: true });
     return root;
   }
@@ -181,18 +351,6 @@ export function createHallStack(THREE) {
     if (T.sections && !T.driving) T.sections.visible = false;
   }
 
-  function unload(scene) {
-    stop();
-    if (T.staging && T.staging.parent) T.staging.parent.remove(T.staging);
-    if (T.sections && T.sections.parent) T.sections.parent.remove(T.sections);
-    T.staging = T.sections = null;
-    T.mast = T.slew = T.trolley = T.hoist = T.rig = T.stand = null;
-    T.secs = {};
-    T.ready = false;
-    T.shown = false;
-    T.loading = 0;
-  }
-
   function load(loader, scene, onOk, onErr) {
     if (T.ready) { if (scene && T.staging && T.staging.parent == null) scene.add(T.staging); show(true); if (onOk) onOk(info()); return; }
     if (T.loading) return;
@@ -212,11 +370,18 @@ export function createHallStack(THREE) {
     loader.load(SECTIONS_URL, (g) => { try { bindSections(g); } catch (e) { return fail(e); } T.loading--; done(); }, undefined, fail);
   }
 
+  function bindHall(hall) {
+    T.hall = hall || null;
+    hallCrane = bindHallCrane(hall);
+    return hallCrane;
+  }
+
   function sync(opts) {
     const dep = opts || {};
     T.dep = dep;
     const QD = dep.QD, lv = dep.bayLv, loader = dep.loader, scene = dep.scene;
     T.autoPlay = !!(QD && QD.get && QD.get('hallstack') === 'play');
+    if (dep.hall) bindHall(dep.hall);
     if (!hallStackWanted(QD, lv)) {
       if (T.ready || T.staging) {
         show(false);
@@ -231,10 +396,6 @@ export function createHallStack(THREE) {
     return info();
   }
 
-  // ---- sequence ----------------------------------------------------------
-  // ST in arms Open → stub hall crane lowers empty r6 cradle (collar open) →
-  // sections 2–12 stack → collar close → arms Loaded → roll out west door
-  // (door height unchanged) → staging crane takes over at the fixed stand.
   const DUR = {
     st_enter: 4, cradle_lower: 3, stack: 8, collar_close: 1.5, arms_loaded: 0.6, rollout: 5, takeover: 6,
   };
@@ -257,7 +418,9 @@ export function createHallStack(THREE) {
     attachSections(SU && SU.T && SU.T.root);
     placeST(ROLLOUT_X);
     setStagingPose({ slew: SLEW_LANE, trolley: TROLLEY_LANE, hoistH: RIG_Y1, rigY: RIG_Y1, followHook: true });
-    hallCrane.set({ trolleyX: 0, hoistDz: 28.15 }); // empty cradle hung (state only; no hall mesh)
+    setBayA(true, 0, 1);
+    craneOverST(-0.05);
+    applyPhase('st_enter', 0);
     return info();
   }
 
@@ -268,7 +431,8 @@ export function createHallStack(THREE) {
     setStacked(0);
     if (T.sections) T.sections.visible = false;
     if (T.ready) setStagingPose({ slew: SLEW_STAND, trolley: TROLLEY_STAND, hoistH: RIG_PARK_Y, rigY: RIG_PARK_Y, followHook: true });
-    hallCrane.set({ trolleyX: 0, hoistDz: 0 });
+    if (hallCrane && hallCrane.reset) hallCrane.reset();
+    setBayA(false);
   }
 
   function goto(phase, u) {
@@ -278,7 +442,7 @@ export function createHallStack(THREE) {
     T.phase = phase;
     T.u = u == null ? 1 : Math.max(0, Math.min(1, +u));
     applyPhase(T.phase, T.u);
-    if (phase === 'done') T.driving = true; // stay in the final pose until stop()
+    if (phase === 'done') T.driving = true;
     return info();
   }
 
@@ -287,6 +451,8 @@ export function createHallStack(THREE) {
     const k = ease(u);
     attachSections(SU && SU.T && SU.T.root);
     if (T.sections) T.sections.visible = true;
+    const hookMax = (hallCrane.ranges && hallCrane.ranges.hook && hallCrane.ranges.hook.max) || -0.05;
+    const hookMin = (hallCrane.ranges && hallCrane.ranges.hook && hallCrane.ranges.hook.min) || -9;
 
     if (phase === 'st_enter') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
@@ -294,50 +460,61 @@ export function createHallStack(THREE) {
       if (BST && BST.setCollar) BST.setCollar(0);
       setStacked(0);
       placeST(lerp(ROLLOUT_X, BUILD_X, k));
-      hallCrane.set({ trolleyX: 0, hoistDz: 28.15 });
+      setBayA(true, k, 1);                 // west door opens (SideOpen); decks A retracted
+      craneOverST(hookMax);                // hook raised, girder over the lane
     } else if (phase === 'cradle_lower') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
       placeST(BUILD_X);
+      setBayA(true, 1, 1);
       if (BST) {
         if (BST.T && BST.T.booster) BST.T.booster.visible = false;
         if (BST.T && BST.T.cradle) BST.T.cradle.visible = true;
         if (BST.attachCradle && SU && SU.T) BST.attachCradle(SU.T.root);
-        if (BST.setCollar) BST.setCollar(1); // empty r6 cradle, collar open
+        if (BST.setCollar) BST.setCollar(1);
       }
       setStacked(0);
-      hallCrane.set({ trolleyX: 0, hoistDz: lerp(28.15, 0, k) });
+      // Hook travels the full legal rope (9 m). The cradle is seated on the ST at the end
+      // (the hook cannot reach the deck; travel lower than -9 was not swept).
+      craneOverST(lerp(hookMax, hookMin, k));
     } else if (phase === 'stack') {
       placeST(BUILD_X);
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');
       if (BST && BST.T && BST.T.cradle) BST.T.cradle.visible = true;
       if (BST && BST.setCollar) BST.setCollar(1);
       setStacked(Math.round(lerp(0, 11, k)));
-      hallCrane.set({ trolleyX: 0, hoistDz: 0 });
+      setBayA(true, 1, 1);
+      // Hook works within range and finishes at the section-12 hook height (−0.05 → bottom 58.75).
+      const hk = k < 0.85 ? lerp(hookMin, hookMax, k / 0.85) : hookMax;
+      craneOverST(hk);
     } else if (phase === 'collar_close') {
       placeST(BUILD_X);
+      setBayA(true, 1, 1);
       if (BST && BST.T && BST.T.cradle) BST.T.cradle.visible = true;
       if (BST && BST.setCollar) BST.setCollar(lerp(1, 0, k));
       setStacked(11);
+      craneOverST(hookMax);
     } else if (phase === 'arms_loaded') {
       placeST(BUILD_X);
+      setBayA(true, 1, 1);
       if (BST && BST.setCollar) BST.setCollar(0);
       if (SU && SU.stSetArmPose) SU.stSetArmPose('loaded');
       setStacked(11);
+      craneOverST(hookMax);
     } else if (phase === 'rollout') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('loaded');
       if (BST && BST.setCollar) BST.setCollar(0);
       setStacked(11);
+      setBayA(true, 1, 1);                 // BuildStackA stays hidden for the drive-out; door stays open
       placeST(lerp(BUILD_X, ROLLOUT_X, k));
-      // rig parked raised on the lane so the ST can roll under it; door height is not changed
+      craneOverST(hookMax);
       setStagingPose({ slew: SLEW_LANE, trolley: TROLLEY_LANE, hoistH: RIG_Y1, rigY: RIG_Y1, followHook: true });
     } else if (phase === 'takeover' || phase === 'done') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('loaded');
       if (BST && BST.setCollar) BST.setCollar(0);
       setStacked(11);
-      // roll to P (under the lane hook) then the staging crane slews the hook to the stand
-      const u1 = Math.min(1, k / 0.25);
+      setBayA(true, 1, 1);
+      placeST(lerp(ROLLOUT_X, PICKUP_X, ease(Math.min(1, k / 0.25))));
       const u2 = k <= 0.25 ? 0 : (k - 0.25) / 0.75;
-      placeST(lerp(ROLLOUT_X, PICKUP_X, ease(u1)));
       const sl = lerp(SLEW_LANE, SLEW_STAND, ease(u2));
       const tr = lerp(TROLLEY_LANE, TROLLEY_STAND, ease(u2));
       const ry = u2 < 0.5 ? lerp(RIG_Y1, RIG_Y0, ease(u2 / 0.5)) : lerp(RIG_Y0, RIG_Y1, ease((u2 - 0.5) / 0.5));
@@ -363,17 +540,19 @@ export function createHallStack(THREE) {
   function info() {
     const st = countMesh(T.staging);
     const se = countMesh(T.sections);
+    const hallMesh = T.hall ? countMesh(T.hall) : null;
     const shownSecs = SEC_NAMES.filter((n) => T.secs[n] && T.secs[n].visible);
     return {
       ready: T.ready, failed: T.failed, shown: T.shown, driving: T.driving,
       wanted: !!(T.dep && hallStackWanted(T.dep.QD, T.dep.bayLv)),
       phase: T.phase, u: +T.u.toFixed(4),
       url: STAGING_URL, md5: STAGING_MD5, sectionsUrl: SECTIONS_URL, sectionsMd5: SECTIONS_MD5,
-      offset: { ...OFFSET }, laneZ: LANE_Z, buildX: BUILD_X, rolloutX: ROLLOUT_X, pickupX: PICKUP_X,
-      staging: st, sections: se,
+      offset: { ...OFFSET }, laneZ: LANE_Z, buildX: BUILD_X, rolloutX: ROLLOUT_X, pickupX: PICKUP_X, stY: ST_Y,
+      staging: st, sections: se, hall: hallMesh,
       nodes: {
         slew: !!T.slew, trolley: !!T.trolley, hoist: !!T.hoist, rig: !!T.rig, stand: !!T.stand,
         secN: Object.keys(T.secs).length, shownSecs,
+        crane: hallCrane && hallCrane.nodes,
       },
       pose: T.slew && T.trolley && T.hoist && T.rig ? {
         slewDeg: +(T.slew.rotation.y * 180 / Math.PI).toFixed(2),
@@ -383,6 +562,9 @@ export function createHallStack(THREE) {
         rig: T.rig.position.toArray().map((v) => +v.toFixed(3)),
       } : null,
       hallCrane: hallCrane.get(),
+      hallCraneKind: hallCrane.kind,
+      hallCraneRanges: hallCrane.ranges || null,
+      hallPose: hallPose(),
       stacked: stackedCount(),
     };
   }
@@ -390,14 +572,16 @@ export function createHallStack(THREE) {
   function driving() { return !!T.driving; }
 
   return {
-    T, hallCrane, load, sync, show, unload, play, stop, goto, tick, info, driving,
-    setStagingPose, setStacked, attachSections, placeST,
+    T, get hallCrane() { return hallCrane; },
+    load, sync, bindHall, show, play, stop, goto, tick, info, driving,
+    setStagingPose, setStacked, attachSections, placeST, setBayA, hallPose,
     wanted: hallStackWanted,
     consts: {
       STAGING_URL, STAGING_MD5, SECTIONS_URL, SECTIONS_MD5,
       OFFSET, LANE_Z, BUILD_X, ROLLOUT_X, PICKUP_X, ST_Y,
       SLEW_STAND, SLEW_LANE, TROLLEY_STAND, TROLLEY_LANE, HOIST_HANG,
       RIG_Y0, RIG_Y1, RIG_PARK_Y, SLEW_PIVOT, SEC_NAMES, SEC_SEATS,
+      CRANE_FALLBACK, TROLLEY_GIRDER_X, HOOK_ROPE_M,
     },
   };
 }
