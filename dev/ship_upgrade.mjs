@@ -7,7 +7,18 @@
 // have no game GLB — gantries were blend-only study meshes — so the bay here is a
 // stand-in apron at CFG.shipyardCrawlerStopX (700), z = Ship_Center z (−13).
 
-export const SU_URL = '../qa3d-next/models/st10b_game_801941fd.glb?v=801941fd';
+export const SU_URL = '../dev/models/st10b_game_armposes_71193d09.glb?v=71193d09';
+export const SU_MD5 = '71193d09f5f949e743196153cd9158d5';
+
+// Arm poses (door60 r3 71193d09): show exactly one Cradle_* node. Open = Cradle_Empty.
+export const ARM_POSES = {
+  open: 'Cradle_Empty',
+  loaded: 'Cradle_Loaded',
+  swing50: 'Cradle_Swing50',
+  wide: 'Cradle_Wide',
+};
+const ARM_KEYS = ['open', 'loaded', 'swing50', 'wide'];
+const LANE_EPS = 1;          // metres from a pad/bay park point — inside this is not "in the lane"
 
 // Requirement to upgrade FROM display level N (L1 = shipLv 0) to N+1.
 // weld / eng / mech. Specialists must be present on the Moon; they are not consumed.
@@ -98,12 +109,59 @@ export function createShipUpgrade(THREE) {
   const T = {
     ready: false, failed: false, loading: false,
     root: null, seat: null, empty: null, loaded: null,
+    arms: null, armPose: null, padX: null, bayX: null,
     bay: null, shipHome: null, carrying: false,
   };
 
+  function normPose(p) {
+    const k = String(p || '').toLowerCase();
+    if (k === 'empty') return 'open';
+    return ARM_KEYS.includes(k) ? k : null;
+  }
+
+  function inLane() {
+    if (!T.root) return false;
+    const pad = T.padX, bay = T.bayX != null ? T.bayX : BAY_X;
+    if (pad == null || !isFinite(pad) || !isFinite(bay)) return false;
+    const x = T.root.position.x, lo = Math.min(pad, bay), hi = Math.max(pad, bay);
+    return x > lo + LANE_EPS && x < hi - LANE_EPS;
+  }
+
+  function armParent() {
+    return (T.root && (T.root.getObjectByName('ST10B') || T.root)) || null;
+  }
+  function applyPose(pose) {
+    const par = armParent();
+    for (const k of ARM_KEYS) {
+      const n = T.arms && T.arms[k];
+      if (!n) continue;
+      if (k === pose) {
+        n.visible = true;
+        if (par && n.parent !== par) par.add(n);
+      } else {
+        n.visible = false;
+        if (n.parent) n.parent.remove(n);   // keep hidden poses out of AABBs / raycasts
+      }
+    }
+    T.armPose = pose;
+  }
+
+  // Show exactly one Cradle_* node. Wide is refused/clamped while the transporter is in the lane
+  // (the pad↔bay road, not at either park). Widen only inside the hall, which is not wired yet.
+  function stSetArmPose(want) {
+    const pose = normPose(want);
+    if (!pose) return { ok: false, pose: T.armPose || null, wanted: want, reason: 'unknown', inLane: inLane() };
+    let applied = pose, blocked = false;
+    if (pose === 'wide' && inLane()) {
+      applied = (T.armPose && T.armPose !== 'wide') ? T.armPose : 'open';
+      blocked = true;
+    }
+    applyPose(applied);
+    return { ok: !blocked, pose: applied, wanted: pose, blocked, inLane: inLane() };
+  }
+
   function setCradle(on) {
-    if (T.loaded) T.loaded.visible = !!on;
-    if (T.empty) T.empty.visible = !on;
+    return stSetArmPose(on ? 'loaded' : 'open');
   }
 
   function makeBay(scene, bayX, bayZ) {
@@ -143,10 +201,18 @@ export function createShipUpgrade(THREE) {
     });
     T.root = root;
     T.seat = root.getObjectByName('Ship_Seat');
-    T.empty = root.getObjectByName('Cradle_Empty');
-    T.loaded = root.getObjectByName('Cradle_Loaded');
-    if (!T.seat || !T.empty || !T.loaded) throw new Error('ST-10B nodes missing (Ship_Seat / cradles)');
-    setCradle(false);
+    T.arms = {
+      open: root.getObjectByName(ARM_POSES.open),
+      loaded: root.getObjectByName(ARM_POSES.loaded),
+      swing50: root.getObjectByName(ARM_POSES.swing50),
+      wide: root.getObjectByName(ARM_POSES.wide),
+    };
+    T.empty = T.arms.open;
+    T.loaded = T.arms.loaded;
+    if (!T.seat || !T.empty || !T.loaded || !T.arms.swing50 || !T.arms.wide) {
+      throw new Error('ST-10B nodes missing (Ship_Seat / arm poses)');
+    }
+    stSetArmPose('open');
     scene.add(root);
     makeBay(scene, bayX, bayZ);
     T.ready = true;
@@ -168,22 +234,30 @@ export function createShipUpgrade(THREE) {
     });
   }
 
+  function worldVisible(o) {
+    for (let n = o; n; n = n.parent) if (n.visible === false) return false;
+    return true;
+  }
+  function countMesh(o) {
+    if (!worldVisible(o) || !o.isMesh || !o.geometry) return { draws: 0, tris: 0 };
+    const g = o.geometry;
+    const n = g.index ? g.index.count / 3 : (g.getAttribute('position')?.count || 0) / 3;
+    return { draws: Array.isArray(o.material) ? o.material.length : 1, tris: n };
+  }
   function info() {
-    let draws = 0, tris = 0;
+    let draws = 0, tris = 0, stDraws = 0, stTris = 0;
     if (T.root) T.root.traverse((o) => {
-      if (!o.visible || !o.isMesh || !o.geometry) return;
-      const g = o.geometry;
-      const n = g.index ? g.index.count / 3 : (g.getAttribute('position')?.count || 0) / 3;
-      tris += n;
-      draws += Array.isArray(o.material) ? o.material.length : 1;
+      const c = countMesh(o); stDraws += c.draws; stTris += c.tris; draws += c.draws; tris += c.tris;
     });
     if (T.bay) T.bay.traverse((o) => {
-      if (!o.visible || !o.isMesh || !o.geometry) return;
-      const g = o.geometry;
-      const n = g.index ? g.index.count / 3 : (g.getAttribute('position')?.count || 0) / 3;
-      tris += n; draws += 1;
+      const c = countMesh(o); draws += c.draws; tris += c.tris;
     });
-    return { ready: T.ready, draws, tris: Math.round(tris), carrying: !!T.carrying, url: SU_URL };
+    const shown = [];
+    if (T.arms) for (const k of ARM_KEYS) if (T.arms[k] && T.arms[k].visible) shown.push(k);
+    return {
+      ready: T.ready, draws, tris: Math.round(tris), st: { draws: stDraws, tris: Math.round(stTris) },
+      carrying: !!T.carrying, url: SU_URL, md5: SU_MD5, armPose: T.armPose, shown, inLane: inLane(),
+    };
   }
 
   function place(x, y, z) {
@@ -248,6 +322,7 @@ export function createShipUpgrade(THREE) {
   function poseAt(u, sch, env) {
     if (!T.ready) return null;
     const padX = env.padX, bayX = env.bayX, z = env.padZ, y0 = env.shipY0 != null ? env.shipY0 : 0;
+    T.padX = padX; T.bayX = bayX;
     const ty = y0 - 0.45;            // Ship_Seat is (0, 0.45, 0)
     const ph = phaseAt(u, sch);
     let x = bayX, loaded = false;
@@ -271,13 +346,15 @@ export function createShipUpgrade(THREE) {
   function idle(env) {
     if (!T.ready) return;
     const y0 = env.shipY0 != null ? env.shipY0 : 0;
+    if (env.padX != null) T.padX = env.padX;
+    if (env.bayX != null) T.bayX = env.bayX;
     place(env.bayX, y0 - 0.45, env.padZ);
     setCradle(false);
     if (env.ship && T.carrying) detachShip(env.ship, env.rest);
   }
 
   return {
-    T, load, bind, info, setCradle, place, attachShip, detachShip,
+    T, load, bind, info, setCradle, stSetArmPose, inLane, place, attachShip, detachShip,
     schedule, phaseAt, poseAt, idle, makeBay,
     timings: { DRIVE_V, PICK_SEC, DROP_SEC, WORK_SEC_DEFAULT, BAY_X, PATH_Z },
   };
