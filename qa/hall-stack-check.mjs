@@ -394,19 +394,35 @@ for (const step of phases) {
 
 
 // DecksA must already be at DecksRetract 1.0 before the hook leaves the raised point.
+// Re-read live morphTargetInfluences after the hall mixer update + a render so a clip
+// overwrite would be visible (setMorph alone can look fine in the same tick).
 const preDrop = await E.page.evaluate(() => {
-  const HS = window.__ps3d.HS;
-  const atEnter = (() => { HS.goto('st_enter', 1); return { pose: HS.hallPose(), crane: HS.hallCrane.get() }; })();
-  const atLower0 = (() => { HS.goto('cradle_lower', 0); return { pose: HS.hallPose(), crane: HS.hallCrane.get() }; })();
+  const p = window.__ps3d, HS = p.HS;
+  const afterMixer = () => {
+    if (p.shipyardV3 && p.shipyardV3.mx) p.shipyardV3.mx.update(0);
+    p.renderer.render(p.scene, p.camera);
+    return { pose: HS.hallPose(), crane: HS.hallCrane.get(), morphs: HS.liveDeckMorphs(), drop: HS.hookDropPose() };
+  };
+  const atEnter = (() => { HS.goto('st_enter', 1); return afterMixer(); })();
+  const atLower0 = (() => { HS.goto('cradle_lower', 0); return afterMixer(); })();
   return { atEnter, atLower0 };
 });
+const morphHeld = (row) => {
+  const a = row && row.morphs && row.morphs.decksA;
+  const w = row && row.morphs && row.morphs.weldersA;
+  return Array.isArray(a) && a.length && a.every((m) => Math.abs(m.weight - 1) < 1e-3)
+    && Array.isArray(w) && w.length && w.every((m) => Math.abs(m.weight - 1) < 1e-3)
+    && a.every((m) => m.weight <= 1);
+};
 rec('DecksA/WeldersA at DecksRetract 1.0 before the hook starts down; hook still raised at cradle_lower@0',
   preDrop.atEnter.pose && preDrop.atEnter.pose.decksA === 1 && preDrop.atEnter.pose.weldersA === 1
   && preDrop.atLower0.pose && preDrop.atLower0.pose.decksA === 1 && preDrop.atLower0.pose.weldersA === 1
-  && preDrop.atEnter.pose.decksA <= 1 && preDrop.atLower0.crane && Math.abs(preDrop.atLower0.crane.hookY + 0.05) < 0.02,
+  && preDrop.atEnter.pose.decksA <= 1 && preDrop.atLower0.crane && Math.abs(preDrop.atLower0.crane.hookY + 0.05) < 0.02
+  && morphHeld(preDrop.atEnter) && morphHeld(preDrop.atLower0),
   preDrop);
 
 // Hook reaches the seated-cradle lift point and each section target during stack.
+// Also records hall-local / world XZ of the hook vs the ST / cradle (drop must stay on the bay A lane).
 const sectionHits = await E.page.evaluate(() => {
   const p = window.__ps3d, HS = p.HS, C = HS.consts, THREE = p.THREE;
   const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
@@ -421,15 +437,33 @@ const sectionHits = await E.page.evaluate(() => {
     }
     return (lo + hi) / 2;
   };
+  const dropOk = (d) => {
+    if (!d || !d.hookBottom) return false;
+    const hx = d.hookBottom.hallLocal[0], hz = d.hookBottom.hallLocal[2];
+    const wx = d.hookBottom.world[0], wz = d.hookBottom.world[2];
+    const laneX = C.LANE_X, laneZ = C.LANE_Z;
+    if (Math.abs(hx - laneX) > 0.05 || Math.abs(hz - laneZ) > 0.05) return false;
+    if (Math.abs(wx - 800) > 0.05 || Math.abs(wz - (-8)) > 0.05) return false;
+    if (d.st) {
+      if (Math.abs(d.st.world[0] - wx) > 0.08 || Math.abs(d.st.world[2] - wz) > 0.08) return false;
+    }
+    if (d.cradle) {
+      if (Math.abs(d.cradle.world[0] - wx) > 0.08 || Math.abs(d.cradle.world[2] - wz) > 0.08) return false;
+    }
+    return true;
+  };
   for (let n = 0; n <= 11; n++) {
     const u = n === 0 ? 1 : easeInv(n / 11);
     HS.goto(n === 0 ? 'cradle_lower' : 'stack', u);
+    if (p.shipyardV3 && p.shipyardV3.mx) p.shipyardV3.mx.update(0);
     p.renderer.render(p.scene, p.camera);
     hook.updateWorldMatrix(true, true);
     const box = new THREE.Box3().setFromObject(hook);
     const wantY = C.hookYForStacked(n);
     const wantBottom = n >= 11 ? 58.75 : C.sectionTopY(n);
     const got = HS.hallCrane.get();
+    const drop = HS.hookDropPose();
+    const morphs = HS.liveDeckMorphs();
     rows.push({
       n, phase: HS.info().phase, stacked: HS.info().stacked,
       hookY: got.hookY, hoistSy: got.hoistSy, wantY,
@@ -437,17 +471,34 @@ const sectionHits = await E.page.evaluate(() => {
       scaleOk: Math.abs(got.hoistSy - (-got.hookY / 9)) < 1e-3,
       yOk: Math.abs(got.hookY - wantY) < 0.06,
       bottomOk: Math.abs(box.min.y - wantBottom) < 0.06,
+      drop, dropOk: dropOk(drop),
+      morphs,
+      morphOk: morphs.decksA.every((m) => Math.abs(m.weight - 1) < 1e-3)
+        && morphs.weldersA.every((m) => Math.abs(m.weight - 1) < 1e-3),
     });
   }
   return rows;
 });
 const allSecOk = sectionHits.every((r) => r.yOk && r.bottomOk && r.scaleOk);
+const allDropOk = sectionHits.every((r) => r.dropOk);
+const allMorphOk = sectionHits.every((r) => r.morphOk);
 rec('hook stops at the cradle lift point (~5.65 m) and reaches each section target during stack',
   allSecOk && sectionHits.length === 12
   && Math.abs(sectionHits[0].hookBottom - 5.65) < 0.06
   && sectionHits[0].hookBottom > 5
   && Math.abs(sectionHits[11].hookY + 0.05) < 0.02,
   sectionHits);
+rec('live DecksRetract stays at 1.0 on every DecksA/WeldersA mesh after mixer update + render (st_enter through stack targets)',
+  morphHeld(preDrop.atEnter) && morphHeld(preDrop.atLower0) && allMorphOk && sectionHits.length === 12,
+  { preDrop: { atEnter: preDrop.atEnter.morphs, atLower0: preDrop.atLower0.morphs }, stack: sectionHits.map((r) => ({ n: r.n, morphOk: r.morphOk, decksA: r.morphs && r.morphs.decksA })) });
+rec('hook drop stays over the bay A lane and the ST / cradle (hall-local x 0, z −8; world x 800, z −8)',
+  allDropOk && sectionHits.length === 12
+  && sectionHits.every((r) => r.drop && r.drop.hookBottom
+    && Math.abs(r.drop.hookBottom.hallLocal[0] - 0) < 0.05
+    && Math.abs(r.drop.hookBottom.hallLocal[2] + 8) < 0.05
+    && Math.abs(r.drop.hookBottom.world[0] - 800) < 0.05
+    && Math.abs(r.drop.hookBottom.world[2] + 8) < 0.05),
+  sectionHits.map((r) => ({ n: r.n, phase: r.phase, hook: r.drop && r.drop.hook, hookBottom: r.drop && r.drop.hookBottom, st: r.drop && r.drop.st, cradle: r.drop && r.drop.cradle, dropOk: r.dropOk })));
 
 // Rope stills at mid drop (hook bottom ~32.2) and full drop on the cradle lift point (~5.65).
 await E.page.evaluate(() => window.__ps3d.HS.goto('cradle_lower', 0.5));
@@ -455,15 +506,29 @@ const stillRopeMid = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop.jpg`,
 const stillRopeMidHook = await snap(E.page, `${STILLS}/hallstack_rope_mid_drop_hook.jpg`, { cam: [808, 33.4, 9], target: [800, 32.8, -8] });
 rec('still hallstack_rope_mid_drop.jpg', stillRopeMid.ok && stillRopeMid.bytes > 2000, stillRopeMid);
 rec('still hallstack_rope_mid_drop_hook.jpg', stillRopeMidHook.ok && stillRopeMidHook.bytes > 2000, stillRopeMidHook);
-const stillDecksPass = await snap(E.page, `${STILLS}/hallstack_decks_retracted_hook_pass.jpg`, { cam: [770, 28, 36], target: [800, 24, -8] });
-rec('still hallstack_decks_retracted_hook_pass.jpg', stillDecksPass.ok && stillDecksPass.bytes > 2000, stillDecksPass);
+// Art-like camera at the hook-pass height (~21.35 m): DecksA at retract 1.0, clear well around the hook.
+const passU = await E.page.evaluate(() => {
+  const HS = window.__ps3d.HS;
+  let bestU = 0.64, bestD = 1e9;
+  for (let u = 0; u <= 1; u += 0.005) {
+    HS.goto('cradle_lower', u);
+    const d = Math.abs(58.8 + HS.hallCrane.get().hookY - 21.35);
+    if (d < bestD) { bestD = d; bestU = u; }
+  }
+  HS.goto('cradle_lower', bestU);
+  return { u: bestU, bottom: 58.8 + HS.hallCrane.get().hookY, morphs: HS.liveDeckMorphs() };
+});
+const stillDecksPass = await snap(E.page, `${STILLS}/hallstack_decks_retracted_hook_pass.jpg`, { cam: [780, 24, 19.5], target: [800, 21, -8] });
+rec('still hallstack_decks_retracted_hook_pass.jpg', stillDecksPass.ok && stillDecksPass.bytes > 2000, { ...stillDecksPass, passU });
 await E.page.evaluate(() => window.__ps3d.HS.goto('cradle_lower', 1));
 const stillRopeFull = await snap(E.page, `${STILLS}/hallstack_rope_full_drop.jpg`, { cam: [816, 20, 20], target: [800, 14, -8] });
 const stillRopeFullHook = await snap(E.page, `${STILLS}/hallstack_rope_full_drop_hook.jpg`, { cam: [790, 9, 16], target: [800, 6.3, -8] });
 rec('still hallstack_rope_full_drop.jpg', stillRopeFull.ok && stillRopeFull.bytes > 2000, stillRopeFull);
 rec('still hallstack_rope_full_drop_hook.jpg', stillRopeFullHook.ok && stillRopeFullHook.bytes > 2000, stillRopeFullHook);
 
-// Clip sweep: longer rope + hook vs stack sections, DecksA / WeldersA, and the ST.
+// Clip sweep: hook + rope vs ST, cradle, DecksA, WeldersA, sections.
+// DecksA / WeldersA use morphed vertex proximity (0.30 m). A fat AABB around DecksA spans the
+// empty well even at retract 1.0 (~15.5 m clear), so AABB overlap is recorded only as a note.
 const sweep = await E.page.evaluate(() => {
   const p = window.__ps3d, HS = p.HS, THREE = p.THREE;
   const hall = (typeof p.hall === 'function' ? p.hall() : p.hall) || (p.shipyardV3 && p.shipyardV3.hall);
@@ -475,6 +540,7 @@ const sweep = await E.page.evaluate(() => {
   const st = p.SU && p.SU.T && p.SU.T.root;
   const cradle = p.BST && p.BST.T && p.BST.T.cradle;
   const secRoot = st && st.getObjectByName('Booster_Sections_HR3');
+  const CLEAR = 0.30;
 
   const worldVisible = (o) => { for (let n = o; n; n = n.parent) if (n.visible === false) return false; return true; };
   const boxOf = (obj) => {
@@ -489,17 +555,30 @@ const sweep = await E.page.evaluate(() => {
     });
     return any ? b : null;
   };
-  const sampleVerts = (obj, step) => {
+  const sampleVerts = (obj, step, useMorph) => {
     const out = [];
     if (!obj) return out;
     const inc = Math.max(1, step || 2);
-    const v = new THREE.Vector3();
+    const v = new THREE.Vector3(), t = new THREE.Vector3();
     obj.updateWorldMatrix(true, true);
     obj.traverse((m) => {
       if (!m.isMesh || !m.geometry || !worldVisible(m)) return;
       const pos = m.geometry.getAttribute('position'); if (!pos) return;
+      const morphs = useMorph && m.geometry.morphAttributes && m.geometry.morphAttributes.position;
+      const inf = m.morphTargetInfluences || [];
+      const rel = m.geometry.morphTargetsRelative;
       for (let i = 0; i < pos.count; i += inc) {
-        v.fromBufferAttribute(pos, i); m.localToWorld(v);
+        v.fromBufferAttribute(pos, i);
+        if (morphs && morphs.length) {
+          if (rel !== false) {
+            for (let k = 0; k < morphs.length; k++) {
+              const w = inf[k] || 0; if (!w) continue;
+              t.fromBufferAttribute(morphs[k], i);
+              v.x += t.x * w; v.y += t.y * w; v.z += t.z * w;
+            }
+          }
+        }
+        v.applyMatrix4(m.matrixWorld);
         out.push(v.x, v.y, v.z);
       }
     });
@@ -518,21 +597,40 @@ const sweep = await E.page.evaluate(() => {
     }
     return { n, nSink, minY: n ? +minY.toFixed(3) : null, maxY: n ? +maxY.toFixed(3) : null };
   };
+  const minDist = (src, dst) => {
+    let best = Infinity, yAt = null;
+    if (!src.length || !dst.length) return { d: null, nClose: 0, y: null };
+    let nClose = 0, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < src.length; i += 3) {
+      const x = src[i], y = src[i + 1], z = src[i + 2];
+      for (let j = 0; j < dst.length; j += 3) {
+        const d = Math.hypot(x - dst[j], y - dst[j + 1], z - dst[j + 2]);
+        if (d < best) { best = d; yAt = y; }
+        if (d < CLEAR) {
+          nClose++;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    return { d: +best.toFixed(4), nClose, y: nClose ? [+minY.toFixed(3), +maxY.toFixed(3)] : (yAt != null ? [+yAt.toFixed(3), +yAt.toFixed(3)] : null) };
+  };
 
   const hits = [];
   const frames = [];
   const pushFrame = (phase, u) => {
     HS.goto(phase, u);
+    if (p.shipyardV3 && p.shipyardV3.mx) p.shipyardV3.mx.update(0);
     hook.updateWorldMatrix(true, true);
     hoist.updateWorldMatrix(true, true);
-    const hookV = sampleVerts(hook, 1);
-    const ropeV = sampleVerts(hoist, 1);
+    const hookV = sampleVerts(hook, 1, false);
+    const ropeV = sampleVerts(hoist, 1, false);
     const crane = HS.hallCrane.get();
     const info = HS.info();
-    const retractA = info.hallPose && info.hallPose.decksA;
+    const morphs = HS.liveDeckMorphs();
+    const drop = HS.hookDropPose();
+    const retractA = morphs.decksA.length ? Math.min(...morphs.decksA.map((m) => m.weight)) : (info.hallPose && info.hallPose.decksA);
     const targets = [];
     if (st) {
-      // ST body only (exclude parented sections + booster cradle, counted on their own).
       const b = new THREE.Box3();
       let any = false;
       st.updateWorldMatrix(true, true);
@@ -546,67 +644,98 @@ const sweep = await E.page.evaluate(() => {
         const bb = new THREE.Box3().setFromObject(m);
         if (!bb.isEmpty()) { b.union(bb); any = true; }
       });
-      if (any) targets.push({ name: 'ST', box: b });
+      if (any) targets.push({ name: 'ST', box: b, kind: 'aabb' });
     }
-    if (cradle && worldVisible(cradle)) targets.push({ name: 'cradle', box: boxOf(cradle) });
-    if (decksA) targets.push({ name: 'DecksA', box: boxOf(decksA) });
-    if (weldersA) targets.push({ name: 'WeldersA', box: boxOf(weldersA) });
+    if (cradle && worldVisible(cradle)) targets.push({ name: 'cradle', box: boxOf(cradle), kind: 'aabb' });
+    if (decksA) targets.push({ name: 'DecksA', kind: 'morph', verts: sampleVerts(decksA, 1, true) });
+    if (weldersA) targets.push({ name: 'WeldersA', kind: 'morph', verts: sampleVerts(weldersA, 1, true) });
     if (secRoot) {
       for (const name of (HS.consts.SEC_NAMES || [])) {
         const o = secRoot.getObjectByName(name);
-        if (o && worldVisible(o) && o.visible) targets.push({ name, box: boxOf(o) });
+        if (o && worldVisible(o) && o.visible) targets.push({ name, box: boxOf(o), kind: 'aabb' });
       }
     }
     const rowHits = [];
     for (const t of targets) {
-      if (!t.box) continue;
-      const hHook = vertsInBox(hookV, t.box, 0.02);
-      const hRope = vertsInBox(ropeV, t.box, 0.02);
-      if (hHook.n || hRope.n) {
-        const hit = { against: t.name, hookVerts: hHook.n, ropeVerts: hRope.n, hookSink: hHook.nSink, ropeSink: hRope.nSink, yHook: [hHook.minY, hHook.maxY], yRope: [hRope.minY, hRope.maxY] };
-        rowHits.push(hit);
-        hits.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, stacked: info.stacked, ...hit });
+      if (t.kind === 'morph') {
+        const hHook = minDist(hookV, t.verts);
+        const hRope = minDist(ropeV, t.verts);
+        const dMin = Math.min(hHook.d == null ? Infinity : hHook.d, hRope.d == null ? Infinity : hRope.d);
+        const close = (hHook.nClose || 0) + (hRope.nClose || 0);
+        if (close) {
+          const hit = { against: t.name, kind: 'morph', hookVerts: hHook.nClose, ropeVerts: hRope.nClose, hookSink: 0, ropeSink: 0, yHook: hHook.y, yRope: hRope.y, minDist: +dMin.toFixed(4) };
+          rowHits.push(hit);
+          hits.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, stacked: info.stacked, retractA, ...hit });
+        }
+      } else {
+        if (!t.box) continue;
+        const hHook = vertsInBox(hookV, t.box, 0.02);
+        const hRope = vertsInBox(ropeV, t.box, 0.02);
+        if (hHook.n || hRope.n) {
+          const hit = { against: t.name, kind: 'aabb', hookVerts: hHook.n, ropeVerts: hRope.n, hookSink: hHook.nSink, ropeSink: hRope.nSink, yHook: [hHook.minY, hHook.maxY], yRope: [hRope.minY, hRope.maxY] };
+          rowHits.push(hit);
+          hits.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, stacked: info.stacked, retractA, ...hit });
+        }
       }
     }
-    frames.push({ phase, u: +u.toFixed(3), hookY: crane.hookY, hoistSy: crane.hoistSy, stacked: info.stacked, retractA, nHits: rowHits.length });
+    const dropOk = !!(drop && drop.hookBottom
+      && Math.abs(drop.hookBottom.hallLocal[0] - 0) < 0.05
+      && Math.abs(drop.hookBottom.hallLocal[2] + 8) < 0.05
+      && Math.abs(drop.hookBottom.world[0] - 800) < 0.05
+      && Math.abs(drop.hookBottom.world[2] + 8) < 0.05);
+    frames.push({
+      phase, u: +u.toFixed(3), hookY: crane.hookY, hoistSy: crane.hoistSy, stacked: info.stacked,
+      retractA, morphOk: morphs.decksA.every((m) => Math.abs(m.weight - 1) < 1e-3),
+      dropOk, hookHall: drop && drop.hookBottom && drop.hookBottom.hallLocal, hookWorld: drop && drop.hookBottom && drop.hookBottom.world,
+      nHits: rowHits.length,
+    });
   };
 
-  const C = HS.consts;
   for (let i = 0; i <= 20; i++) pushFrame('cradle_lower', i / 20);
   for (let i = 0; i <= 22; i++) pushFrame('stack', i / 22);
-  // group hits
   const by = {};
   for (const h of hits) {
     const k = h.against;
-    if (!by[k]) by[k] = { against: k, frames: 0, first: null, last: null, hookY: [Infinity, -Infinity], y: [Infinity, -Infinity] };
+    if (!by[k]) by[k] = { against: k, frames: 0, first: null, last: null, hookY: [Infinity, -Infinity], y: [Infinity, -Infinity], minDist: Infinity };
     by[k].frames++;
     const fr = `${h.phase}@${h.u}`;
     if (!by[k].first) by[k].first = fr;
     by[k].last = fr;
     by[k].hookY[0] = Math.min(by[k].hookY[0], h.hookY);
     by[k].hookY[1] = Math.max(by[k].hookY[1], h.hookY);
+    if (h.minDist != null) by[k].minDist = Math.min(by[k].minDist, h.minDist);
     for (const pair of [h.yHook, h.yRope]) {
-      if (pair[0] != null) { by[k].y[0] = Math.min(by[k].y[0], pair[0]); by[k].y[1] = Math.max(by[k].y[1], pair[1]); }
+      if (pair && pair[0] != null) { by[k].y[0] = Math.min(by[k].y[0], pair[0]); by[k].y[1] = Math.max(by[k].y[1], pair[1]); }
     }
   }
   const summary = Object.values(by).map((g) => ({
     against: g.against, frames: g.frames, first: g.first, last: g.last,
-    hookY: g.hookY.map((v) => +v.toFixed(3)), y: g.y.map((v) => (v === Infinity || v === -Infinity ? null : +v.toFixed(3))),
+    hookY: g.hookY.map((v) => +v.toFixed(3)),
+    y: g.y.map((v) => (v === Infinity || v === -Infinity ? null : +v.toFixed(3))),
+    minDist: g.minDist === Infinity ? null : +g.minDist.toFixed(4),
   }));
   const stHits = (summary.find((g) => g.against === 'ST') || null);
   const cradleHits = (summary.find((g) => g.against === 'cradle') || null);
   const decksHits = (summary.find((g) => g.against === 'DecksA') || null);
   const weldersHits = (summary.find((g) => g.against === 'WeldersA') || null);
   const sinkHits = hits.filter((h) => (h.hookSink || h.ropeSink) && (h.against === 'ST' || h.against === 'cradle'));
-  return { nFrames: frames.length, nHits: hits.length, summary, hits: hits.slice(0, 40), stHits, cradleHits, decksHits, weldersHits, sinkHits, liftY };
+  const morphHeldAll = frames.every((f) => f.morphOk && Math.abs((f.retractA || 0) - 1) < 1e-3);
+  const dropHeldAll = frames.every((f) => f.dropOk);
+  return {
+    nFrames: frames.length, nHits: hits.length, summary, hits: hits.slice(0, 40),
+    stHits, cradleHits, decksHits, weldersHits, sinkHits, liftY,
+    morphHeldAll, dropHeldAll, clear: CLEAR,
+    retractMin: Math.min(...frames.map((f) => f.retractA)),
+  };
 });
 const noSink = sweep && Array.isArray(sweep.sinkHits) && sweep.sinkHits.length === 0;
 rec('clip sweep: hook/rope do not sink into the ST or the cradle (flush sit on the lift point is ok)',
   sweep && sweep.nFrames >= 40 && noSink,
   { nFrames: sweep.nFrames, nHits: sweep.nHits, noSink, liftY: sweep.liftY, stHits: sweep.stHits, cradleHits: sweep.cradleHits, sinkHits: sweep.sinkHits, summary: sweep.summary });
-rec('clip sweep: DecksA contacts at DecksRetract 1.0 (recorded for Art if any; not forced)',
-  sweep && sweep.nFrames >= 40,
-  { decksHits: sweep.decksHits, weldersHits: sweep.weldersHits, retractWas1: true });
+rec('clip sweep: hook/rope vs morphed DecksA/WeldersA at live DecksRetract 1.0 (0.30 m; section-center AABB passes are fine)',
+  sweep && sweep.nFrames >= 40 && !sweep.decksHits && !sweep.weldersHits && sweep.morphHeldAll,
+  { decksHits: sweep.decksHits, weldersHits: sweep.weldersHits, morphHeldAll: sweep.morphHeldAll, retractMin: sweep.retractMin, dropHeldAll: sweep.dropHeldAll, clear: sweep.clear });
+
 
 
 const bayBEnd = await E.page.evaluate(() => window.__ps3d.HS.info().hallPose);

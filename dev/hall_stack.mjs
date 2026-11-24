@@ -10,7 +10,8 @@ export const SECTIONS_URL = '../dev/models/booster_sections_hr3_door60r3_e4cad38
 export const SECTIONS_MD5 = 'e4cad3808f0807e75abfb503f5e0fa5b';
 
 export const OFFSET = { x: 640, y: 0, z: 0 };   // r3 pad origin 0 / hall 160 vs game pad 640 / hall 800
-export const LANE_Z = -8;                        // west-door / hall-stack lane (glTF)
+export const LANE_X = 0;                         // bay A / ST / hook drop, hall-local x (world 800)
+export const LANE_Z = -8;                        // west-door / hall-stack lane (glTF). The lane is z −8, not x −8.
 export const BUILD_X = 800;                      // r3 build spot pad-local 160
 export const ROLLOUT_X = 700;                    // r3 rollout end pad-local 60
 export const PICKUP_X = 726;                     // staging hook over lane P: pad-local 86
@@ -329,9 +330,64 @@ export function createHallStack(THREE) {
     };
   }
 
+  // Live DecksRetract weights on every mesh under DecksA / WeldersA (after mixer update these should still be 1.0).
+  function liveDeckMorphs() {
+    const hall = T.hall;
+    const out = { decksA: [], weldersA: [] };
+    if (!hall) return out;
+    const collect = (nodeName, key, bag) => {
+      const n = hall.getObjectByName(nodeName);
+      n && n.traverse((m) => {
+        const d = m.morphTargetDictionary, inf = m.morphTargetInfluences;
+        if (d && inf && key in d) {
+          const path = [];
+          for (let x = m; x; x = x.parent) path.push(x.name || x.type);
+          bag.push({ name: m.name, path: path.reverse().join('/'), key, weight: inf[d[key]], influences: Array.from(inf) });
+        }
+      });
+    };
+    collect('HB30_DecksA', 'DecksRetract', out.decksA);
+    collect('HB30_WeldersA', 'DecksRetract', out.weldersA);
+    return out;
+  }
+
+  // Hook / trolley / girder / ST / cradle in hall-local and world XZ. Drop stays over bay A at hall-local (LANE_X, LANE_Z).
+  function hookDropPose() {
+    const hall = T.hall;
+    if (!hall) return null;
+    hall.updateWorldMatrix(true, true);
+    const inv = new THREE.Matrix4().copy(hall.matrixWorld).invert();
+    const xzOf = (obj, localOffset) => {
+      if (!obj) return null;
+      obj.updateWorldMatrix(true, true);
+      const w = localOffset
+        ? new THREE.Vector3(localOffset[0], localOffset[1], localOffset[2]).applyMatrix4(obj.matrixWorld)
+        : new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld);
+      const l = w.clone().applyMatrix4(inv);
+      return {
+        world: [+w.x.toFixed(4), +w.y.toFixed(4), +w.z.toFixed(4)],
+        hallLocal: [+l.x.toFixed(4), +l.y.toFixed(4), +l.z.toFixed(4)],
+      };
+    };
+    const hook = hallCrane.objects && hallCrane.objects.hook;
+    const girder = hallCrane.objects && hallCrane.objects.girder;
+    const trolley = hallCrane.objects && hallCrane.objects.trolley;
+    const st = T.dep && T.dep.SU && T.dep.SU.T && T.dep.SU.T.root;
+    const cradle = T.dep && T.dep.BST && T.dep.BST.T && T.dep.BST.T.cradle;
+    return {
+      hook: xzOf(hook),
+      hookBottom: xzOf(hook, [0, -HOOK_LEN, 0]),
+      trolley: xzOf(trolley),
+      girder: xzOf(girder),
+      st: xzOf(st),
+      cradle: xzOf(cradle),
+      crane: hallCrane.get(),
+    };
+  }
+
   function craneOverST(hookY) {
-    // ST at hall-local (0, 0.25, -8): girder z = -8, trolley local x = 0 - 5.25
-    hallCrane.set({ girderZ: LANE_Z, trolleyX: -TROLLEY_GIRDER_X, hookY });
+    // Bay A lane is hall-local (LANE_X 0, LANE_Z −8) = world (800, −8), over the ST / cradle / sections.
+    hallCrane.set({ girderZ: LANE_Z, trolleyX: LANE_X - TROLLEY_GIRDER_X, hookY });
   }
 
   function bindStaging(gltf) {
@@ -575,7 +631,7 @@ export function createHallStack(THREE) {
       wanted: !!(T.dep && hallStackWanted(T.dep.QD, T.dep.bayLv)),
       phase: T.phase, u: +T.u.toFixed(4),
       url: STAGING_URL, md5: STAGING_MD5, sectionsUrl: SECTIONS_URL, sectionsMd5: SECTIONS_MD5,
-      offset: { ...OFFSET }, laneZ: LANE_Z, buildX: BUILD_X, rolloutX: ROLLOUT_X, pickupX: PICKUP_X, stY: ST_Y,
+      offset: { ...OFFSET }, laneX: LANE_X, laneZ: LANE_Z, buildX: BUILD_X, rolloutX: ROLLOUT_X, pickupX: PICKUP_X, stY: ST_Y,
       staging: st, sections: se, hall: hallMesh,
       nodes: {
         slew: !!T.slew, trolley: !!T.trolley, hoist: !!T.hoist, rig: !!T.rig, stand: !!T.stand,
@@ -602,11 +658,11 @@ export function createHallStack(THREE) {
   return {
     T, get hallCrane() { return hallCrane; },
     load, sync, bindHall, show, play, stop, goto, tick, info, driving,
-    setStagingPose, setStacked, attachSections, placeST, setBayA, hallPose,
+    setStagingPose, setStacked, attachSections, placeST, setBayA, hallPose, liveDeckMorphs, hookDropPose,
     wanted: hallStackWanted,
     consts: {
       STAGING_URL, STAGING_MD5, SECTIONS_URL, SECTIONS_MD5,
-      OFFSET, LANE_Z, BUILD_X, ROLLOUT_X, PICKUP_X, ST_Y,
+      OFFSET, LANE_X, LANE_Z, BUILD_X, ROLLOUT_X, PICKUP_X, ST_Y,
       SLEW_STAND, SLEW_LANE, TROLLEY_STAND, TROLLEY_LANE, HOIST_HANG,
       RIG_Y0, RIG_Y1, RIG_PARK_Y, SLEW_PIVOT, SEC_NAMES, SEC_SEATS,
       CRANE_FALLBACK, TROLLEY_GIRDER_X, HOOK_ROPE_M,
