@@ -179,6 +179,7 @@ export function createAccess(THREE) {
       const tau = tb - slot.start;
       person.mode = 'wait';
       person.outside = false;
+      person._navLeg = null;
       if (parkAll && person.obj) {
         person.mode = 'inside';
         person.outside = false;
@@ -204,6 +205,7 @@ export function createAccess(THREE) {
           const u = slot.start > 0.05 ? Math.min(1, tb / slot.start) : 1;
           person.obj.position.lerpVectors(person.stand, dest, u);
           person.obj.position.y = 0; // feet on pad — never inherit truck/breakroom height
+          person._navLeg = { ax: person.stand.x, az: person.stand.z, bx: dest.x, bz: dest.z, u };
           person.obj.quaternion.identity();
           person.obj.visible = true;
           person.mode = 'walk';
@@ -259,6 +261,7 @@ export function createAccess(THREE) {
       const tau = tb - slot.start;
       person.mode = 'wait';
       person.outside = false;
+      person._navLeg = null;
       // Before this climber's exit slot: park in airlock
       if (tau < -0.01) {
         person.mode = 'inside';
@@ -308,6 +311,7 @@ export function createAccess(THREE) {
       person.obj.position.lerpVectors(footPos, dest, u);
       person.obj.position.y = 0;
       person.obj.quaternion.identity();
+      person._navLeg = { ax: footPos.x, az: footPos.z, bx: dest.x, bz: dest.z, u };
       person.mode = u < 0.999 ? 'walk' : 'wait';
       person.outside = true;
       info.push({ i, tau, phase: 'home', u });

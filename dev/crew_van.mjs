@@ -68,7 +68,10 @@ export function createCrewVan(THREE, D) {
   }
   const profDist = (path, pr, u) => { const { t } = pr; if (u <= 0) return 0; if (u >= pr.T) return path.L; let lo = 0, hi = t.length - 1;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t[m] <= u) lo = m; else hi = m; } return path.s[lo] + (path.s[hi] - path.s[lo]) * (u - t[lo]) / ((t[hi] - t[lo]) || 1); };
-  const poly = (pts) => { const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])); return { pts, s, L: s[s.length - 1] }; };
+  const poly = (pts) => {   // bend a walk around the HE-3 racks when the segment meets one; a clear path is unchanged
+    let src = pts;
+    if (D.route && pts && pts.length >= 2) { try { const r = D.route(pts); if (r && r.length >= 2) src = r; } catch (e) {} }
+    const s = [0]; for (let i = 1; i < src.length; i++) s.push(s[i - 1] + Math.hypot(src[i][0] - src[i - 1][0], src[i][1] - src[i - 1][1])); return { pts: src, s, L: s[s.length - 1] }; };
   const polyAt = (pl, d) => { const { pts, s, L } = pl; d = Math.max(0, Math.min(L, d)); let i = 1; while (i < s.length - 1 && s[i] < d) i++;
     const a = pts[i - 1], b = pts[i] || a, u = (d - s[i - 1]) / ((s[i] - s[i - 1]) || 1); return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, Math.atan2(b[0] - a[0], b[1] - a[1])]; };
 
@@ -159,6 +162,7 @@ export function createCrewVan(THREE, D) {
     p.g.visible = true; p.g.position.set(x, groundY(x, z), z); p.g.rotation.set(0, yaw, 0);
     for (const k in p.acts) p.acts[k].setEffectiveWeight(0);
     const a = p.acts[mode] || p.acts.walk; if (a) { const d = a.getClip().duration; a.setEffectiveWeight(1); a.time = ((tm % d) + d) % d; p.mx.update(0); }
+    if (mode === 'walk' && D.steer) { try { D.steer(p.g.name, p.g); } catch (e) {} }
   }
 
   // ---- trail ribbon (same build as Art's truck trails; material shared with Truck_Trails_Art)
@@ -375,5 +379,15 @@ export function createCrewVan(THREE, D) {
     if (!Lo) Lo = layout();
     return scheduleRnr({ T: 0, roles: roles || ['miner', 'miner'], mode: mode === 'rnr_back' ? 'rnr_back' : 'rnr_out' }, Lo);
   }
-  return { st, update, landed, busy, landEnd, rnrSchedule, get layout() { return Lo; }, info: (now) => ({ ready: st.ready, ph: st.ph, trip: st.trip, rnr: D.rnr && D.rnr(), u: st.sch && st.trip ? (now - (st.trip.T || 0)) / 1000 : (D.rnr && D.rnr() && (D.rnr().back || D.rnr().outT) ? (now - (D.rnr().back || D.rnr().outT)) / 1000 : null), tEnd: st.sch && st.sch.tEnd, tPick: st.sch && st.sch.tPick, tDrop: st.sch && st.sch.tDrop, tPickMine: st.sch && st.sch.tPickMine, tPickYard: st.sch && st.sch.tPickYard, tDropMine: st.sch && st.sch.tDropMine, tDropYard: st.sch && st.sch.tDropYard, mode: st.sch && st.sch.mode, legs: st.sch && st.sch.legs, rid: st.sch && st.sch.rid && st.sch.rid.map(r => ({ role: r.role, dest: r.dest, t0: r.t0, tArr: +r.tArr.toFixed(1), tGone: +r.tGone.toFixed(1), tOut: r.tOut && +r.tOut.toFixed(1), tDone: r.tDone && +r.tDone.toFixed(1) })), err: st.err, buildMs: st.buildMs, buildMs2: st.buildMs2 }) };
+  function walkPolys() {
+    const sch = st.sch; if (!sch || !sch.rid) return [];
+    const out = [];
+    sch.rid.forEach((r, i) => {
+      if (r.walk) out.push({ id: 'van-walk-' + i + '-' + r.role, pts: r.walk.pts });
+      if (r.inPl) out.push({ id: 'van-in-' + i + '-' + r.role, pts: r.inPl.pts });
+      if (r.dropPl) out.push({ id: 'van-drop-' + i + '-' + r.role, pts: r.dropPl.pts });
+    });
+    return out;
+  }
+  return { st, update, landed, busy, landEnd, rnrSchedule, walkPolys, get layout() { return Lo; }, info: (now) => ({ ready: st.ready, ph: st.ph, trip: st.trip, rnr: D.rnr && D.rnr(), u: st.sch && st.trip ? (now - (st.trip.T || 0)) / 1000 : (D.rnr && D.rnr() && (D.rnr().back || D.rnr().outT) ? (now - (D.rnr().back || D.rnr().outT)) / 1000 : null), tEnd: st.sch && st.sch.tEnd, tPick: st.sch && st.sch.tPick, tDrop: st.sch && st.sch.tDrop, tPickMine: st.sch && st.sch.tPickMine, tPickYard: st.sch && st.sch.tPickYard, tDropMine: st.sch && st.sch.tDropMine, tDropYard: st.sch && st.sch.tDropYard, mode: st.sch && st.sch.mode, legs: st.sch && st.sch.legs, rid: st.sch && st.sch.rid && st.sch.rid.map(r => ({ role: r.role, dest: r.dest, t0: r.t0, tArr: +r.tArr.toFixed(1), tGone: +r.tGone.toFixed(1), tOut: r.tOut && +r.tOut.toFixed(1), tDone: r.tDone && +r.tDone.toFixed(1) })), err: st.err, buildMs: st.buildMs, buildMs2: st.buildMs2 }) };
 }
