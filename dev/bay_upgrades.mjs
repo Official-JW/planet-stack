@@ -251,7 +251,10 @@ export function createBayUpgrades(getS) {
     else { x = ax; z = az; }
     let yaw = 0;
     if (d != null) { [x, z] = routeAt(P, d); const w = BAY_B_ROUTE.turnM, a = routeAt(P, d - w), b = routeAt(P, d + w); yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]); }
-    SU.place(x, (e.shipY0 != null ? e.shipY0 : 0) - 0.45, z); SU.T.root.rotation.y = yaw; SU.T.root.updateMatrixWorld(true);
+    // Wheels on the ground. The Lv10+ apron (env.laneY) is only the z −13 lane; the
+    // hall-front leg is open terrain at y 0. Never shipY0 − 0.45 (that buried the body).
+    const onLane = e && e.laneY > 0 && Math.abs(z - (e.padZ != null ? e.padZ : -13)) < 2;
+    SU.place(x, onLane ? e.laneY : 0, z); SU.T.root.rotation.y = yaw; SU.T.root.updateMatrixWorld(true);
     return (A.bayB = { ph: ph.k, x: +x.toFixed(2), z: +z.toFixed(2), yaw: +yaw.toFixed(3), d: d == null ? null : +d.toFixed(2), L: +L.toFixed(2) });
   }
   function shift(d) { const s = getS(); if (!s || !s.bay || !Array.isArray(s.bay.jobs)) return;

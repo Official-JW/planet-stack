@@ -2634,13 +2634,24 @@ function shipUpgradeLockSub() { const r = shipUpgradeLockReason(); return shipUp
 function suEnv() {
   const y0 = cg3.shipY0 != null ? cg3.shipY0 : 0;
   const home = SU.T.shipHome;
+  const onSeat = !!(cg3.ship && SU.T.seat && cg3.ship.parent === SU.T.seat);
+  const restParent = onSeat ? (SU.T.dockParent || cg3.padArt || null) : (cg3.ship && cg3.ship.parent);
   const rest = home
-    ? { x: home.x, y: home.y, z: home.z, parent: home.parent }
-    : (cg3.ship ? { x: cg3.ship.position.x, y: y0, z: cg3.ship.position.z, parent: cg3.ship.parent } : { x: 0, y: y0, z: PATH_Z });
+    ? { x: home.x, y: home.y, z: home.z, parent: home.parent && home.parent !== SU.T.seat ? home.parent : restParent }
+    : (cg3.ship ? { x: cg3.ship.position.x, y: y0, z: cg3.ship.position.z, parent: restParent } : { x: 0, y: y0, z: PATH_Z });
   const padWorld = cg3.ship && !SU.T.carrying && cg3.ship.parent ? (() => { const v = new THREE.Vector3(); cg3.ship.getWorldPosition(v); return v; })() : null;
-  const padX = padWorld ? padWorld.x : (PX + ((CPH.pad && CPH.pad.ship && CPH.pad.ship[0]) || 0));
+  let padX = padWorld ? padWorld.x : (PX + ((CPH.pad && CPH.pad.ship && CPH.pad.ship[0]) || 0));
   const padZ = padWorld ? padWorld.z : ((CPH.pad && CPH.pad.ship && CPH.pad.ship[1]) != null ? CPH.pad.ship[1] : PATH_Z);
-  return { ship: cg3.ship, shipY0: y0, padX, padZ, bayX: (typeof CFG.shipyardCrawlerStopX === 'number' ? CFG.shipyardCrawlerStopX : BAY_X), rest };
+  // Lv10+ the ship sits on the tower mount (east face world x 653, y 9.6). The ST body
+  // overhangs 12.58 m west of its root, and the crawler apron (top y 0.29) runs x 661–697.
+  // Root x 674 keeps the whole body on that apron and clear of the mount. Lv1–9 stays on
+  // the ship (pad deck y 0.25 under Ship_Center, trail y 0 everywhere else).
+  const tower = !!(typeof padTowerWanted === 'function' && padTowerWanted() && MZ && MZ.T && MZ.T.ready && MZ.T.root && MZ.T.root.visible);
+  if (tower && padX < PX + 34) padX = PX + 34;
+  const laneY = tower ? 0.29 : 0;
+  const padDeckY = tower ? null : 0.25;
+  const mountY = tower ? mzShipMountY() : null;
+  return { ship: cg3.ship, shipY0: y0, padX, padZ, bayX: (typeof CFG.shipyardCrawlerStopX === 'number' ? CFG.shipyardCrawlerStopX : BAY_X), laneY, padDeckY, tower, mountY, rest };
 }
 function tickShipUpgrade(t = nowMs()) {
   t = yardClock(t);
@@ -7670,7 +7681,7 @@ function frame() {
       const stack = mzStackOn();
       const down = MZ.T.data && (stack ? MZ.T.data.elevDownStackSec : MZ.T.data.elevDownMountSec);
       if (down > 0 && MZ.poseElevDown) MZ.poseElevDown(Math.min((nowMs() - S.cg.sh.t0) / 1000, down), stack);
-    } else if (padTowerWanted() && cg3.ship && st !== 'away' && !boardOf() && !deboardOf()) {
+    } else if (padTowerWanted() && cg3.ship && st !== 'away' && !boardOf() && !deboardOf() && !(SU.T && SU.T.carrying)) {
       if (MZ.followShip(cg3.ship)) {
         const y = +cg3.ship.position.y.toFixed(4);
         if (y > 5) cg3.mzMountY = y;
