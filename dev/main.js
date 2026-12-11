@@ -3898,7 +3898,10 @@ function padRestPts() {
     sh.updateMatrixWorld(true); const dy = (cg3.shipY0 != null ? cg3.shipY0 : sh.position.y) - sh.position.y, ax = sh.getWorldPosition(new THREE.Vector3());
     const shown = (m) => { for (let q = m; q && q !== o && q !== sh; q = q.parent) if (!q.visible) return false; return true; };
     const meshes = new Set(), used = { hull: [], legs: [] };
-    const add = (n, key) => { let k = 0; n.traverse(m => { if (m.isMesh && m.geometry && m.geometry.attributes.position && shown(m)) { meshes.add(m); k++; } }); if (k || n.isBone) used[key].push(n.name); };
+    // LadderRung treads are parented under Ship_Placeholder so they telescope with the
+    // stages. They are not part of the ship silhouette: counting their box verts (6 × 24)
+    // pulls the L1 pad rest camera in. Skip them; the climb still draws them.
+    const add = (n, key) => { let k = 0; n.traverse(m => { if (m.name === 'LadderRung') return; if (m.isMesh && m.geometry && m.geometry.attributes.position && shown(m)) { meshes.add(m); k++; } }); if (k || n.isBone) used[key].push(n.name); };
     hullN.forEach(n => add(n, 'hull')); legN.forEach(n => add(n, 'legs'));
     const ND = 16, SL = .5, best = new Map(), v = new THREE.Vector3(), dirs = [...Array(ND)].map((_, j) => [Math.cos(2 * Math.PI * j / ND), Math.sin(2 * Math.PI * j / ND)]);
     let n = 0;

@@ -779,6 +779,101 @@ export function createAccess(THREE) {
       }
     }
 
+    // The 1720 stages that remain are a hairline beside the hull (SolidLadder / stepped
+    // rungs were removed). Crew still plant on nominalRungs(), so from the pad they climb
+    // empty air. These treads are new meshes on Ladder_RungMetal — not a hull or
+    // Ship_Placeholder material — parented to each LadderStage so they telescope with
+    // Ladder_Deploy/Stow and hide with the ladder at Lv10+ (name LadderRung).
+    {
+      const stages = [];
+      for (let s = 0; s <= 5; s++) {
+        const node = accG.scene.getObjectByName('LadderStage_' + s);
+        if (node && !node.getObjectByName('LadderRung')) stages.push(node);
+      }
+      if (stages.length) {
+        const dep = acts.deploy;
+        const depDur = (dep.getClip() && dep.getClip().duration) || LADDER_DEPLOY_SEC;
+        dep.enabled = true;
+        dep.paused = true;
+        dep.time = Math.max(0, depDur - 1e-4);
+        dep.setEffectiveWeight(1);
+        if (acts.stow) acts.stow.setEffectiveWeight(0);
+        mixer.update(0);
+        accG.scene.updateWorldMatrix(true, true);
+        hullNode.updateWorldMatrix(true, true);
+
+        const nom = nominalRungs();
+        const outward = outwardOf(nom[Math.floor(nom.length / 2)]);
+        const side = new THREE.Vector3(outward.z, 0, -outward.x).normalize();
+        const outV = new THREE.Vector3(outward.x, 0, outward.z).normalize();
+        const basis = new THREE.Matrix4().makeBasis(side, new THREE.Vector3(0, 1, 0), outV);
+        const hullQ = new THREE.Quaternion();
+        hullNode.getWorldQuaternion(hullQ);
+        const worldQ = hullQ.multiply(new THREE.Quaternion().setFromRotationMatrix(basis));
+        const rungMat = new THREE.MeshStandardMaterial({
+          name: 'Ladder_RungMetal',
+          color: 0xE6E9EE,
+          metalness: 0.55,
+          roughness: 0.32,
+          emissive: 0x6A727C,
+          emissiveIntensity: 0.45,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        });
+        rungMat.userData._ladderPaint = 1;
+        A._rungMat = rungMat;
+        const geo = new THREE.BoxGeometry(0.56, 0.05, 0.11);
+        const ordered = stages.slice().sort((a, b) => {
+          const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+          return b.getWorldPosition(pb).y - a.getWorldPosition(pa).y;
+        });
+        const desc = nom.slice().sort((a, b) => b.y - a.y);
+        const world = new THREE.Vector3();
+        const parentQ = new THREE.Quaternion();
+        const dummy = new THREE.Object3D();
+        let cursor = 0;
+        let extra = desc.length % ordered.length;
+        const baseN = Math.floor(desc.length / ordered.length);
+        for (const stage of ordered) {
+          const count = baseN + (extra > 0 ? 1 : 0);
+          if (extra > 0) extra--;
+          const slice = desc.slice(cursor, cursor + count);
+          cursor += count;
+          if (!slice.length) continue;
+          const im = new THREE.InstancedMesh(geo, rungMat, slice.length);
+          im.name = 'LadderRung';
+          im.frustumCulled = false;
+          im.castShadow = true;
+          im.receiveShadow = true;
+          im.renderOrder = 3;
+          stage.updateWorldMatrix(true, false);
+          stage.getWorldQuaternion(parentQ);
+          const invQ = parentQ.invert();
+          for (let i = 0; i < slice.length; i++) {
+            const rung = slice[i];
+            world.set(
+              rung.x + outward.x * 0.04,
+              rung.y - 0.025,
+              rung.z + outward.z * 0.04,
+            ).applyMatrix4(hullNode.matrixWorld);
+            stage.worldToLocal(world);
+            dummy.position.copy(world);
+            dummy.quaternion.copy(invQ).multiply(worldQ);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            im.setMatrixAt(i, dummy.matrix);
+          }
+          im.instanceMatrix.needsUpdate = true;
+          stage.add(im);
+        }
+        dep.time = 0;
+        dep.setEffectiveWeight(0);
+        if (acts.stow) acts.stow.setEffectiveWeight(0);
+        mixer.update(0);
+      }
+    }
+
     A.rungs = rungs;
     A.outward = outwardOf(rungs[Math.floor(rungs.length / 2)]);
     A.show = showTimes(4, rungs, 6);
