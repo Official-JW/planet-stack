@@ -135,6 +135,7 @@ const CARD_TITLE = () => { const el = document.getElementById('upPanel'), open =
 // 'Coming soon' passes when the title OR the kicker contains it. NO CARD rows are settled at the end of each viewport: FAIL when the build has
 // [data-card-title] (gc-ui2 and later), info on older builds (CV.attr).
 // 75cde37+: Dock, Shipyard and Habitat start unbuilt, so a fresh save shows 'Not built yet' (GD 22:43 spec); matched like 'Coming soon'.
+// Issue 25: a fresh game hides Life Support until it is bought, so it has no tap target. That is a PASS, not a missing card.
 const CARD_EMPTY = 'Coming soon', CARD_NB = 'Not built yet', CARD_WANT = { drill: 'Drill', padFuel: 'Fuel', fuelPlant: 'Fuel', lifeSupport: CARD_EMPTY, dock: CARD_NB, shipyard: CARD_NB, habitat: CARD_NB, engineering: CARD_EMPTY };
 let CV = { attr: false, nocard: [] };
 const cardRow = (vp, label, c, want) => { if (c && c.src === 'attr') CV.attr = true;
@@ -293,7 +294,9 @@ async function runViewport(browser, A, vp, served, devId) {
         if (s.gate) { add(VP, 'LOAD (tester-code gate)', 'FAIL', 'code refused: ' + (s.gateMsg || 'gate still up after 15 s')); await shot(page, 'gate'); return; }
         gateDone = true; add(VP, 'LOAD (tester-code gate)', 'PASS', 'code accepted (code not printed)'); continue;
       }
-      if (s.nameGate && !nameDone) { await page.locator('#nameIn').tap(); await page.keyboard.type(A.name, { delay: 10 }); await page.locator('#nameGo').tap(); nameDone = true; await sleep(300); continue; }
+      if (s.nameGate && !nameDone) { await page.locator('#nameIn').tap(); await page.keyboard.type(A.name, { delay: 10 }); await page.locator('#nameGo').tap(); await sleep(400);
+        s = await page.evaluate(PAGE_STATE); if (s.nameGate) { await page.locator('#nameGo').tap(); await sleep(400); }   // a phone's first tap on OK only blurs the field
+        nameDone = true; continue; }
       if (s.coverGone) break;
       await sleep(250);
     }
@@ -398,6 +401,10 @@ async function runViewport(browser, A, vp, served, devId) {
         // CARD title check (EM 10/31): each listed object at this station, plus 'Coming soon' at a station with no target of its own
         const home = await page.evaluate(() => (window.__ps3d.UPT || []).map(t => t.site));
         for (const id of Object.keys(CARD_WANT)) { const ut = all.find(t => t.id === id); if (!ut || ut.site !== i) continue;
+          if (id === 'lifeSupport' && !ut.r) {
+            const hid = await page.evaluate(() => { const P = window.__ps3d; if (!P.isBuilt || P.isBuilt('ls') !== false) return false; const o = P.stationObjs && P.stationObjs[0]; return !o || o.visible === false; });
+            if (hid) { add(VP, `CARD ${ST[i]}: ${id}`, 'PASS', 'hidden until purchased: model not rendered and not clickable'); continue; }
+          }
           if (!R.some(t => t.id === id)) {   // EM 18:31: off screen at the first look (camera not settled?): wait for rest, look again, tap once
             const note = await settleRetry(), t2 = await page.evaluate((id) => (window.__ps3d.upRects() || []).find(x => x.id === id), id);
             if (t2 && t2.r) { const a = await tryTap(t2); if (a.up) { await sleep(200); card[id] = await page.evaluate(CARD_TITLE); card[id].retry = note;
