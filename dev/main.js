@@ -9,6 +9,7 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { createAccess, accessSeconds, accessDeboardSeconds, accessDeboardShow, HULL_URL, ACCESS_URL, AIRLOCK_URL } from './access1720_bind.mjs';
 import { createLv10Tower, towerBoardSeconds, towerDeboardSeconds, setLadderVisible, TOWER_URL } from './lv10_tower.mjs';
 import { createCrewVan } from './crew_van.mjs';   // crew van pickup / drop-off after deboarding (stand-in van; see the module)
+import { createCaptain } from './captain.mjs';   // gc2/captain ccc6f1a: ambient pad walk + post-Habitat 1720 pilot boarding (issue 23)
 import { createControlTower } from './control_tower.mjs';   // Control Tower at Launch Pad Lv20 (pad-local, east of the deck)
 import { createBayUpgrades } from './bay_upgrades.mjs';   // Shipyard Bay upgrade path Lv1-50 (gc2/bay-upgrades; logic + look hooks, see the module)
 const BAY = createBayUpgrades(() => S);   // no-op until BAY.install (after the cards); BAY.shift works from the start
@@ -2517,7 +2518,7 @@ const OLD_RECV = QD.get('oldrecv') === '1';
 // (no new clip or walk). ?oldrecv=1: the handler is not faded (as before).
 function crewOnPad() {   // pre-hab persistent C-rigs do not fade-swap onto a second climber. Post-hab: the Cargo Manager still uses rxAlpha() as before.
   if (op) fadeObj(op, minerAway() ? rxAlpha() : 1); if (cg3 && cg3.astro) fadeObj(cg3.astro, OLD_RECV ? rxAlpha() : 0);
-  if (!OLD_RECV && BRK.ok && BRK.h) fadeObj(BRK.h.scene, (WK.ready && wkPreHab()) ? 1 : rxAlpha()); }
+  if (!OLD_RECV && BRK.ok && BRK.h) fadeObj(BRK.h.scene, (typeof CAP !== 'undefined' && CAP && CAP.keepCopilotVisible && CAP.keepCopilotVisible()) ? 1 : ((WK.ready && wkPreHab()) ? 1 : rxAlpha())); }
 function crewCount(t = nowMs()) {     // people drawn per role (tests): Miner = Mine operator, Cargo Manager = Receiver + his climber (CREW_BOARD: Crew_2), Mechanic = his climber (Crew_1)
   // (Cargo Manager is 2 only inside the boarding crossfade: cmA = his summed opacity, cmFull = his fully opaque figures)
   const vis = (o) => { if (!o) return false; for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
@@ -2594,6 +2595,7 @@ const BOARD_INSIDE = { Crew_1: 47.79, Crew_2: 51.19, Crew_3: 54.59, Crew_4: 57.9
 const BOARD_FLY = CREW.filter(c => c.board);   // every climber in the clip; flyCrew() chooses who is visible this trip
 const ACC = createAccess(THREE);
 const TW = createLv10Tower(THREE);
+let CAP = null;   // createCaptain(...) once the scene deps exist (end of file). gc2/captain, issue 23.
 const CT = createControlTower(THREE, {   // airlock walk-in: the male crew rig (Crew_2, as the crew van) + the in-game crew_walk_to_pad
   crewTemplate: () => WK.stash && WK.stash.getObjectByName('Crew_2'), walkClip: () => BD.acts.crew_walk_to_pad && BD.acts.crew_walk_to_pad.getClip() });
 // --- gc/ship-upgrade (begin) ---
@@ -3075,6 +3077,7 @@ function applyControlTower() {
   CT.setActive(on && CT.T.ready);
   if (CT.T.ready) window.__ps3d.controlTower = Object.assign(CT.info(), { padLv: padLvNow() });
 }
+function capBoardSec() { return (typeof CAP !== 'undefined' && CAP && CAP.boardExtra) ? (CAP.boardExtra() || 0) : 0; }
 function boardSec(sh) {   // lead-in + last flying climber inside + hold + ease-out. Pre-Habitat this is the old 4-crew BOARD_SEC.
   sh = sh || (S.cg && S.cg.sh) || null;
   // Freeze duration on the trip so leaving the pad / retargeting never shortens boarding into an instant launch.
@@ -3084,9 +3087,11 @@ function boardSec(sh) {   // lead-in + last flying climber inside + hold + ease-
   if (padTowerWanted()) return mzBoardSeconds(fly.length, mzStackOn());
   if (padUsesLegacyTower()) return towerBoardSeconds(fly.length);
   // 1720 ladder: deploy, one climber at a time, stow, then launch. Nominal until the mesh rungs are read.
-  if (ACC.A.ready || !ACC.A.failed) return accessSeconds(fly.length, ACC.A.rungs || null);
-  let m = 0; for (const c of fly) { const ins = BOARD_INSIDE[c.board] || 0; if (ins > m) m = ins; }
-  return BCAM.in + m + BCAM.hold + BCAM.out;
+  // Post-Habitat only, capBoardSec may hold liftoff until the Captain and the break-room Co-pilot are inside (issue 23). Pre-hab and the towers stay on the official duration.
+  let sec;
+  if (ACC.A.ready || !ACC.A.failed) sec = accessSeconds(fly.length, ACC.A.rungs || null);
+  else { let m = 0; for (const c of fly) { const ins = BOARD_INSIDE[c.board] || 0; if (ins > m) m = ins; } sec = BCAM.in + m + BCAM.hold + BCAM.out; }
+  return Math.max(sec, capBoardSec());
 }
 function boardOf(c = S.cg) { const s = c && c.sh; return s && s.st === 'board' ? { B: s.t0, id: c.launches + 1 } : null; }   // the boarding in progress
 function deboardOf(c = S.cg) { const s = c && c.sh; return s && s.st === 'deboard' ? { B: s.t0, id: (c.launches || 0) } : null; }
@@ -3113,6 +3118,14 @@ const crewCamAt = (tb, o = BC) => BD.fc.at(tb - BD.pre, o), crewCamW = (tb) => B
 const viewingPad = () => S.site === PADI && Math.abs(camX - PX) < 3 && !drag;
 const ACC_KEY = { Miner: 'miner', 'Mine Driver': 'driver', Mechanic: 'mech', 'Cargo Manager': 'cm' };
 const ACC_PFX = { miner: 'C3', driver: 'C4', mech: 'C1', cm: 'C2' };
+let capCmGhostP = null;
+function capCmGhost() {   // keeps the Cargo Manager's climb slot so the Mechanic stays second while CAP poses the real handler
+  if (!capCmGhostP) {
+    const obj = new THREE.Group(); obj.name = 'CapCmGhost'; obj.visible = false; scene.add(obj);
+    capCmGhostP = { obj, pfx: 'C2', rest: {}, handler: false, key: 'cm-ghost' };
+  }
+  capCmGhostP.obj.visible = false; return capCmGhostP;
+}
 function accessCrew2(p) {
   // Cargo Manager = breakroom handler GLB: Scene → Crew_2@(13.7,0.2,6.3) → C2_Root → C2_Hips.
   // Posing Scene left Crew_2's baked pad offset, so C2 floated ~14 m off the ladder (Jacob 2:44).
@@ -3140,6 +3153,7 @@ function accessPeople() {
   const out = [];
   for (const c of flyCrew(S.cg && S.cg.sh)) {
     const k = ACC_KEY[c.role], p = WK.people[k]; if (!p || !p.obj) continue;
+    if (k === 'cm' && typeof CAP !== 'undefined' && CAP && CAP.ownsCopilot && CAP.ownsCopilot()) { out.push(capCmGhost()); continue; }   // real handler walks the airlock; ghost holds his slot
     const pfx = ACC_PFX[k];
     accessPrepHandler(p);
     if (!p._accRest) {
@@ -3418,6 +3432,7 @@ function crewShowFix() {
 }
 function updCrew() {
   crewShowFix();
+  if (typeof CAP !== 'undefined' && CAP && CAP.update) CAP.update(nowMs());
   const bNow = boardOf(), dNow = deboardOf();
   if (mzBoardingOn() && bNow) {
     mzUpdateBoard((nowMs() - bNow.B) / 1000);
@@ -3444,7 +3459,9 @@ function updCrew() {
     }
   }
   if (ACC.A.ready && bNow && !padUsesTower()) {
-    accessUpdate((nowMs() - bNow.B) / 1000);
+    const tbCap = (nowMs() - bNow.B) / 1000;
+    accessUpdate(tbCap);
+    if (typeof CAP !== 'undefined' && CAP && CAP.holdDoors) CAP.holdDoors(tbCap);
     crewOnPad();
     BC.w = 0; BC.ph = 'off'; // no boarding follow / airlock cam
     return;
@@ -3462,11 +3479,14 @@ function updCrew() {
   }
   if (ACC.A.ready) {
     const hull = cg3.ship && cg3.ship.getObjectByName('Ship_Placeholder');
-    if (hull) for (const p of accessPeople()) if (p.obj.parent === hull) {
-      scene.attach(p.obj); p.obj.userData._accStand = null; p.obj.userData._accHeld = 0;
-      // Put Cargo Manager Scene back under the breakroom group and restore Crew_2 bake.
-      const wk = WK.people[p.key]; accessRestoreHandler(wk || p);
-      if (p.handler && BRK.ok && BRK.grp && BRK.h && p.obj) { BRK.grp.add(p.obj); p.obj.position.set(0, 0, 0); p.obj.rotation.set(0, 0, 0); }
+    if (hull) {
+      const ghost = hull.getObjectByName('CapCmGhost'); if (ghost) { scene.attach(ghost); ghost.visible = false; }
+      for (const p of accessPeople()) if (p.obj && p.obj.parent === hull) {
+        scene.attach(p.obj); p.obj.userData._accStand = null; p.obj.userData._accHeld = 0;
+        // Put Cargo Manager Scene back under the breakroom group and restore Crew_2 bake.
+        const wk = WK.people[p.key]; accessRestoreHandler(wk || p);
+        if (p.handler && BRK.ok && BRK.grp && BRK.h && p.obj) { BRK.grp.add(p.obj); p.obj.position.set(0, 0, 0); p.obj.rotation.set(0, 0, 0); }
+      }
     }
   }
   wkUpd(nowMs());
@@ -5913,6 +5933,7 @@ function brTick() {                    // the visual follows the sim's cr at the
   return BRK.mode === 'post' ? T - 1e-4 : r.m === 'room' ? BRD.seat[0] + 1 : u;
 }
 function updBreakroom(dt) { if (!BRK.ok) return;
+  if (typeof CAP !== 'undefined' && CAP && CAP.ownsCopilot && CAP.ownsCopilot()) return;   // CAP.update posed the approved airlock / walk this frame
   if (WK.ready && wkCmBusy(nowMs())) { const t = BRK.fix != null ? BRK.fix : brTick(); brHelmet(); brPuff(t); return; }
   const t = BRK.fix != null ? BRK.fix : brTick(); brStep(t, dt); brHelmet(); brPuff(t); }
 // gc-crane2 helmet (no new art): the helmet GLB on the table is the helmet. Seated (room) it rests on the table; from the stand-start marker (τ 36.285)
@@ -7660,6 +7681,27 @@ const CV = createCrewVan(THREE, { scene, PX, SHIPI, HABI, MINEI: MINE, mergeGeom
   crewTemplate: () => WK.stash && WK.stash.getObjectByName('Crew_2'), walkClip: () => WK.src && WK.src.walk, idleClip: () => WK.src && WK.src.idle });
 window.__ps3d.crewVan = CV; for (const [td, r] of (window.__ps3d.cvQ || [])) CV.landed(td, r); window.__ps3d.cvQ = [];
 function cvFrame() { if (stationObjs[SHIPI] && stationObjs[HABI]) CV.update(nowMs()); }
+// Ambient Captain + launch boarding for both pilots (gc2/captain ccc6f1a, issue 23). Visual; boardSec may wait until they are inside.
+CAP = createCaptain(THREE, {
+  disabled: () => QD.get('nocap') === '1',
+  scene, PX, nowMs, brDur, brStep, brHelmet, brPuff, BRD,
+  markOut: () => { if (BRK.mode === 'room') BRK.mode = 'out'; },
+  ladder: () => wkLadder(),
+  mech: () => WK.people && WK.people.mech,
+  cm: () => WK.people && WK.people.cm,
+  brkGrp: () => BRK.grp,
+  crAt: (t) => { const r = S.cg && crGet(S.cg); if (!r) return { m: 'room', u: BRD.seat[0], xz: null };
+    const u = crTau(r, t); let xz = null;
+    if (BRK.ok && BRK.h && BRK.h.root) { BRK.h.root.updateMatrixWorld(true); const v = new THREE.Vector3(); BRK.h.root.getWorldPosition(v); xz = [v.x, v.z]; }
+    return { m: r.m === 'out' && u >= BR_PATH.T - 1e-6 ? 'post' : r.m, u, xz }; },
+  boardOf, padUsesTower, wkPreHab, wkPlay, accessReady: () => ACC.A.ready,
+  rungs: () => ACC.A.rungs, outward: () => ACC.A.outward,
+  hull: () => cg3.ship && cg3.ship.getObjectByName('Ship_Placeholder'),
+  syncClips: (tb, show) => ACC.syncClips && ACC.syncClips(tb, show),
+  show: () => ACC.A.show, accessPrep: (p) => accessPrepHandler(WK.people[p.key] || p),
+  shipSt: () => S.cg && S.cg.sh && S.cg.sh.st, cgT: () => S.cg && S.cg.t,
+});
+window.__ps3d.captain = CAP;
 function frame() {
   if (DEVHALT) return;                   // devHalt: the loop stops for good (no rAF scheduled)
   requestAnimationFrame(frame);
@@ -7716,7 +7758,7 @@ function frame() {
   updFillArc();
   updRefDust(); updChunks(dt); updFx(dt); updHL(); updGlow(); updTiers(dt);
   updEve(); cargoBayLabel();   // Cargo Bay label: every frame, after the camera and the cargo sim
-  { const bLate = boardOf(); if (ACC.A.ready && bLate && !padUsesTower()) accessUpdate((nowMs() - bLate.B) / 1000); }
+  { const bLate = boardOf(); if (ACC.A.ready && bLate && !padUsesTower()) { const tbCap = (nowMs() - bLate.B) / 1000; accessUpdate(tbCap); if (CAP && CAP.holdDoors) CAP.holdDoors(tbCap); } }
   uiT += dt; if (uiT > .1) { uiT = 0; hud(); upUI(); cargoUI(); }
   saveT += dt; if (saveT > CFG.saveEvery) { saveT = 0; save(); }
   renderer.render(scene, camera); upPoseRec();
