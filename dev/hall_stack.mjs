@@ -541,8 +541,13 @@ export function createHallStack(THREE) {
       if (BST && BST.T && BST.T.cradle) BST.T.cradle.visible = false;
       if (BST && BST.setCollar) BST.setCollar(0);
       setStacked(0);
-      placeST(lerp(ROLLOUT_X, BUILD_X, k));
-      setBayA(true, k, 1);                 // west door opens; DecksA/WeldersA at DecksRetract 1.0 before the hook drops
+      // Open the west door before the nose moves. The body overhangs ~15.6 m east of the
+      // root, so driving on the same curve as the door put the crawler through the half-open
+      // leaves (around u 0.5). Door is fully open at u 0.35; the roll into the bay follows.
+      const doorU = Math.min(1, u / 0.35);
+      const moveU = u <= 0.35 ? 0 : (u - 0.35) / 0.65;
+      placeST(lerp(ROLLOUT_X, BUILD_X, ease(moveU)));
+      setBayA(true, ease(doorU), 1);       // west door opens first; DecksA/WeldersA stay at DecksRetract 1.0
       craneOverST(hookMax);                // hook stays raised until st_enter is done
     } else if (phase === 'cradle_lower') {
       if (SU && SU.stSetArmPose) SU.stSetArmPose('open');

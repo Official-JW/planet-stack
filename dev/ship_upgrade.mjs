@@ -106,11 +106,18 @@ function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 function smoother(u) { u = clamp(u, 0, 1); return u * u * u * (u * (u * 6 - 15) + 10); }
 
 export function createShipUpgrade(THREE) {
+  const _zero = new THREE.Vector3();
+  const _ident = new THREE.Quaternion();
+  const _v = new THREE.Vector3();
+  const _q = new THREE.Quaternion();
+  const _q2 = new THREE.Quaternion();
+  const _seatQ = new THREE.Quaternion();
   const T = {
     ready: false, failed: false, loading: false,
     root: null, seat: null, empty: null, loaded: null,
     arms: null, armPose: null, padX: null, bayX: null,
     bay: null, shipHome: null, carrying: false,
+    dockPose: null, dockQuat: null, dockParent: null,
   };
 
   function normPose(p) {
@@ -318,12 +325,74 @@ export function createShipUpgrade(THREE) {
 
   function xAlong(from, to, u) { return from + (to - from) * smoother(u); }
 
-  // Pose from saved S.upg timestamps (offline-safe). env: { ship, shipY0, padX, padZ, bayX, rest }
+  // Body bottom is local y 0 (wheels). Ship_Seat is local y 0.45, so the hull rides
+  // 0.45 m above the wheels — the jack lift — instead of the whole crawler being
+  // dropped by 0.45 m into the trail. env.laneY is that wheel height (0 on the
+  // z −13 trail, the apron top when the Lv10+ crawler apron is the lane).
+  // env.padDeckY raises the wheels onto the launch-pad deck only near padX.
+  function laneYAt(x, env) {
+    const base = (env && isFinite(env.laneY)) ? +env.laneY : 0;
+    const deck = env && env.padDeckY;
+    if (!(deck > base) || env.padX == null || !isFinite(env.padX)) return base;
+    const span = 16;
+    const d = Math.abs(x - env.padX);
+    if (d >= span) return base;
+    const u = 1 - d / span;
+    const s = u * u * (3 - 2 * u);
+    return base + (deck - base) * s;
+  }
+
+  function captureDock(ship, env) {
+    if (T.dockPose || !ship || ship.parent === T.seat) return;
+    ship.updateWorldMatrix(true, true);
+    T.dockPose = ship.getWorldPosition(new THREE.Vector3());
+    T.dockQuat = ship.getWorldQuaternion(new THREE.Quaternion());
+    T.dockParent = ship.parent;
+    // Tower follow runs after this pose. Until it has seated the hull, the live
+    // y is still the pad origin; the mount height is the dock the ship leaves from.
+    if (env && env.tower && env.mountY > 5 && T.dockPose.y < 5) T.dockPose.y = env.mountY;
+  }
+
+  // k = 0 at the saved dock pose, k = 1 seated on Ship_Seat (local origin).
+  function seatBlend(ship, k, env) {
+    if (!T.seat || !ship) return;
+    captureDock(ship, env);
+    if (!T.dockPose) return;
+    if (ship.parent !== T.seat) T.seat.attach(ship);
+    T.carrying = true;
+    _v.copy(T.dockPose);
+    T.seat.worldToLocal(_v);
+    ship.position.lerpVectors(_v, _zero, k);
+    _q.copy(T.seat.getWorldQuaternion(_seatQ)).invert();
+    _q2.copy(T.dockQuat).premultiply(_q);
+    ship.quaternion.copy(_q2).slerp(_ident, k);
+    ship.updateMatrixWorld(true);
+  }
+
+  function releaseShip(ship, rest) {
+    if (!ship) return;
+    if (ship.parent !== T.seat && !T.carrying) return;
+    const parent = (T.dockParent && T.dockParent !== T.seat) ? T.dockParent
+      : (T.shipHome && T.shipHome.parent && T.shipHome.parent !== T.seat ? T.shipHome.parent : null)
+      || (rest && rest.parent && rest.parent !== T.seat ? rest.parent : null);
+    if (T.dockPose && parent) {
+      if (ship.parent !== parent) parent.attach(ship);
+      parent.updateWorldMatrix(true, false);
+      _v.copy(T.dockPose);
+      parent.worldToLocal(_v);
+      ship.position.copy(_v);
+      _q.copy(parent.getWorldQuaternion(_seatQ)).invert();
+      ship.quaternion.copy(T.dockQuat).premultiply(_q);
+    } else detachShip(ship, rest);
+    ship.updateMatrixWorld(true);
+    T.carrying = false;
+  }
+
+  // Pose from saved S.upg timestamps (offline-safe). env: { ship, shipY0, padX, padZ, bayX, laneY, padDeckY, rest }
   function poseAt(u, sch, env) {
     if (!T.ready) return null;
-    const padX = env.padX, bayX = env.bayX, z = env.padZ, y0 = env.shipY0 != null ? env.shipY0 : 0;
+    const padX = env.padX, bayX = env.bayX, z = env.padZ;
     T.padX = padX; T.bayX = bayX;
-    const ty = y0 - 0.45;            // Ship_Seat is (0, 0.45, 0)
     const ph = phaseAt(u, sch);
     let x = bayX, loaded = false;
     if (ph.k === 'to_pad') { x = xAlong(bayX, padX, sch.toPad > 0 ? (u - 0) / sch.toPad : 1); loaded = false; }
@@ -334,23 +403,29 @@ export function createShipUpgrade(THREE) {
     else if (ph.k === 'drop') { x = padX; loaded = false; }
     else if (ph.k === 'to_bay_home') { x = xAlong(padX, bayX, sch.home > 0 ? (u - sch.tHome0) / sch.home : 1); loaded = false; }
     else { x = bayX; loaded = false; }
-    place(x, ty, z);
+    place(x, laneYAt(x, env), z);
     setCradle(loaded);
     if (env.ship) {
-      if (ph.attach) attachShip(env.ship);
-      else detachShip(env.ship, env.rest);
+      if (ph.attach || ph.k === 'drop') {
+        const k = ph.k === 'pickup' ? smoother(sch.pick > 0 ? (u - sch.tPick0) / sch.pick : 1)
+          : ph.k === 'drop' ? 1 - smoother(sch.drop > 0 ? (u - sch.tDrop0) / sch.drop : 1)
+          : 1;
+        seatBlend(env.ship, k, env);
+      } else releaseShip(env.ship, env.rest);
     }
-    return { ph: ph.k, x, u, loaded, carrying: T.carrying };
+    return { ph: ph.k, x, u, loaded, carrying: T.carrying, y: T.root ? T.root.position.y : 0 };
   }
 
   function idle(env) {
     if (!T.ready) return;
-    const y0 = env.shipY0 != null ? env.shipY0 : 0;
     if (env.padX != null) T.padX = env.padX;
     if (env.bayX != null) T.bayX = env.bayX;
-    place(env.bayX, y0 - 0.45, env.padZ);
+    if (env.ship && (T.carrying || (T.seat && env.ship.parent === T.seat))) releaseShip(env.ship, env.rest);
+    T.dockPose = null;
+    T.dockQuat = null;
+    T.dockParent = null;
+    place(env.bayX, laneYAt(env.bayX, env), env.padZ);
     setCradle(false);
-    if (env.ship && T.carrying) detachShip(env.ship, env.rest);
   }
 
   return {
