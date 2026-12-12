@@ -53,6 +53,7 @@ const CFG = {
     // = makePerMin + makePerLvl·(FuelLv−1) → 4/5/6/7/8 at Lv1-5; stock cap = stockCap·out/makePerMin (200·out/4) → 200/250/300/350/400. See fuelMake / fuelCap.
     // Phase 2 unlock prices (Director LOCKED 10/31 8:29 AM PT; QA/phase2_sim/summary_v4.md 'Price table' + prices_v4.csv). Constants only: no unlock code reads them yet.
     p2Prices: { pad: 25000, truck2: 150000, dock: 400000, habitat: 750000, shipyard: 1000000, ship2: 2500000,
+                lifeSupport: 400000,   // issue 25: Life Support is a build, same station price as the Dock, until the Director sets its own
                 v2PerShip: 2000000, v3PerShip: 3000000, mars: 5500000 },   // V2 / V3 hull: per ship (ship 1 and ship 2 each pay it); all 11 buys total $19.3M
     chute: { cost0: 15000, costGrowth: 1.8 },        // Director 10/31 22:23 (via EM): chute starts at $15k (was $25k), ×1.8 per level
     drill: { first: 8000, cost0: 10000, costGrowth: 1.6 },        // Locked: early upgrades $10k–15k, ×1.6 per level (drill takes the low end, PLACEHOLDER)
@@ -361,6 +362,12 @@ function migrateSave(sv, hadRt) {
   // gc/refuel10 (spec refuel_levels.md): Fuel Refill 5 → 10 levels. One-shot fv flag: an old Lv1-5 save maps by time to 1/2/4/5/7 (nobody gets
   // slower); new games carry fv 2 from the default S, so they (and any reload after this ran) are never remapped. No money refunded or charged.
   if (!(sv.fv >= 2)) { if (typeof sv.fuelLv === 'number' && isFinite(sv.fuelLv)) sv.fuelLv = [1, 1, 2, 4, 5, 7][Math.max(1, Math.min(5, Math.floor(sv.fuelLv)))]; sv.fv = 2; }   // clamp(floor, 1, 5) inline: clamp is not defined yet at load
+  // issue 25: Life Support is bought (S.bt.ls). A save that already had a clock keeps the building it was already showing.
+  // A brand-new game does not. lsv is written once so a later reload of that new game does not grant it.
+  if (!(sv.lsv >= 1)) {
+    if (hadRt) { if (!sv.bt || typeof sv.bt !== 'object' || Array.isArray(sv.bt)) sv.bt = {}; sv.bt.ls = 1; }
+    sv.lsv = 1;
+  }
   return sv;
 }
 for (const k of ['eve', 'calls', 'log', 'pend', 'trips']) if (!Array.isArray(S[k])) S[k] = [];
@@ -706,7 +713,9 @@ const phBox = [];
 STATIONS.forEach((name, i) => {
   if (!SIZES[i]) return; const [w, h, d] = SIZES[i];
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), ph);
-  m.position.set(SX[i], h / 2, 0); m.castShadow = m.receiveShadow = true; scene.add(m); phBox[i] = m;
+  m.position.set(SX[i], h / 2, 0); m.castShadow = m.receiveShadow = true;
+  if (i === 0 && !(S.bt && S.bt.ls === 1)) m.visible = false;   // issue 25: the gray stand-in is not Life Support until it is bought
+  scene.add(m); phBox[i] = m;
 });
 // ===== passed station GLBs (Art): swap in for the gray box once loaded; tiers hidden; idle loops play; doors stay shut
 const DOCK = { pipeLaunchPad: [37.70, 0.66, 7.30] };   // Dock-local glTF; read from the GLB on load (the Launch Pad pipe joins here)
@@ -1084,6 +1093,7 @@ function fitSite(i) {
 }
 for (const G of STATION_GLB) loader0().load(G.url, (gltf) => {
   const o = gltf.scene; o.position.set(SX[G.i], 0, G.z || 0);
+  if (G.i === 0 && !(S.bt && S.bt.ls === 1)) o.visible = false;   // issue 25: hidden until bought (bldApply confirms once it exists)
   o.traverse(n => {
     if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; if (n.isSkinnedMesh) n.frustumCulled = false; }   // Refinery 93c44166: Base_Paint is skinned
     if (/^Tier_\d+/.test(n.name) || (n.userData && n.userData.hidden_by_default)) n.visible = false;
@@ -1363,6 +1373,57 @@ function flattenShipyardTerrain(root, ox) {
   });
   window.__ps3d.shipyardFlatten = { verts: n, mean: n ? +(moved / n).toFixed(4) : 0, maxAbs: +maxAbs.toFixed(4) };
 }
+// Issue 25: rocks in the habitat (and any neighbouring) terrain were placed through Life Support at x 910.
+// Shift an instance until its world box misses the shown building and the pipe run. The GLBs stay as Art shipped them.
+// Boxes are the shown mesh bounds (accessor min/max, tiers stay hidden) plus 0.45 m of air.
+const LS_ROCK_BOXES = [
+  { min: [898.86, -0.05, -33.49], max: [919.20, 10.15, 12.35] },
+  { min: [921.78, -0.05, -18.43], max: [961.45, 1.94, -10.45] },
+];
+// The airlock faces +Z. A big rock that only just clears the hull still covers the porch from the station camera, so those slide east, off the approach.
+const LS_APPROACH = { min: [899.5, -0.05, 10.2], max: [921.5, 5.5, 28] };
+const _lsI = new THREE.Matrix4(), _lsW = new THREE.Matrix4(), _lsP = new THREE.Vector3(), _lsQ = new THREE.Quaternion(), _lsS = new THREE.Vector3(), _lsC = new THREE.Vector3(), _lsB = new THREE.Box3(), _lsL = new THREE.Matrix4();
+function lsRockOverlap(b, c) { return b.min.x < c.max[0] && b.max.x > c.min[0] && b.min.y < c.max[1] && b.max.y > c.min[1] && b.min.z < c.max[2] && b.max.z > c.min[2]; }
+function lsRockHit(b) {
+  if (b.max.y < 0.02) return null;
+  for (const c of LS_ROCK_BOXES) if (lsRockOverlap(b, c)) return c;
+  if (Math.max(b.max.x - b.min.x, b.max.z - b.min.z) > 2.4 && lsRockOverlap(b, LS_APPROACH)) return LS_APPROACH;
+  return null;
+}
+function lsRockWorldBox(mesh, inst, lb) {
+  _lsW.multiplyMatrices(mesh.matrixWorld, inst); _lsB.makeEmpty();
+  for (let k = 0; k < 8; k++) { _lsC.set(k & 1 ? lb.max.x : lb.min.x, k & 2 ? lb.max.y : lb.min.y, k & 4 ? lb.max.z : lb.min.z).applyMatrix4(_lsW); _lsB.expandByPoint(_lsC); }
+  return _lsB;
+}
+function clearLifeSupportRocks(root) {
+  if (!root) return; root.updateWorldMatrix(true, true);
+  const rep = window.__ps3d.lsRocks || (window.__ps3d.lsRocks = { moved: [], stuck: 0 });
+  root.traverse(mesh => {
+    if (!mesh.isInstancedMesh || !/^Rock_[SM]_Instances$/.test(mesh.name || '')) return;
+    const geo = mesh.geometry; if (!geo) return; if (!geo.boundingBox) geo.computeBoundingBox();
+    const lb = geo.boundingBox; if (!lb) return;
+    _lsL.copy(mesh.matrixWorld); _lsL.setPosition(0, 0, 0); _lsL.invert();   // world XZ delta → mesh-local (terrain roots are translated, not rotated)
+    let dirty = false;
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, _lsI);
+      let guard = 0, hit = lsRockHit(lsRockWorldBox(mesh, _lsI, lb));
+      while (hit && guard < 8) {
+        const ox = Math.min(_lsB.max.x, hit.max[0]) - Math.max(_lsB.min.x, hit.min[0]);
+        const oz = Math.min(_lsB.max.z, hit.max[2]) - Math.max(_lsB.min.z, hit.min[2]);
+        _lsI.decompose(_lsP, _lsQ, _lsS);
+        const cx = (hit.min[0] + hit.max[0]) / 2, cz = (hit.min[2] + hit.max[2]) / 2;
+        const rcx = (_lsB.min.x + _lsB.max.x) / 2, rcz = (_lsB.min.z + _lsB.max.z) / 2;
+        if (hit === LS_APPROACH) _lsC.set(Math.max(0.4, hit.max[0] + 0.4 - _lsB.min.x), 0, 0);   // east, off the porch, not back into the hull
+        else _lsC.set(ox <= oz ? (rcx >= cx ? 1 : -1) * (ox + 0.08) : 0, 0, ox <= oz ? 0 : (rcz >= cz ? 1 : -1) * (oz + 0.08));
+        _lsC.applyMatrix4(_lsL);
+        _lsP.add(_lsC); _lsI.compose(_lsP, _lsQ, _lsS); guard++;
+        hit = lsRockHit(lsRockWorldBox(mesh, _lsI, lb));
+      }
+      if (guard) { mesh.setMatrixAt(i, _lsI); dirty = true; rep.moved.push({ mesh: mesh.name, i, steps: guard, still: !!hit, at: [+_lsB.min.x.toFixed(2), +_lsB.min.z.toFixed(2), +_lsB.max.x.toFixed(2), +_lsB.max.z.toFixed(2)] }); if (hit) rep.stuck++; }
+    }
+    if (dirty) { mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); }
+  });
+}
 function bindTerrainRoot(o, spec) {
   o.name = spec.name; o.position.set(spec.x, 0, 0); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1);
   let tris = 0, draws = 0, mat = null;
@@ -1373,6 +1434,7 @@ function bindTerrainRoot(o, spec) {
   if (mat) { GROUND_HOLE.mats[spec.key] = mat; if (spec.key === 'mine') GROUND_HOLE.tm = mat; if (spec.key === 'ref') GROUND_HOLE.rm = mat; }
   scene.add(o); GROUND_HOLE.set(spec.key, true);
   if (spec.key === 'shipyard') flattenShipyardTerrain(o, spec.x);
+  clearLifeSupportRocks(o);
   window.__ps3d[spec.hook] = { url: spec.url, tris, draws, obj: o, x: spec.x };
   terrainEdgeBlend(); return { tris, draws };
 }
@@ -6515,7 +6577,7 @@ const UP = {   // cards (UI-3 look): lv / max / cost / big (now → next, unit) 
     meter: () => [PAD_UP.max, Math.min(padLvNow(), PAD_UP.max)] },
   crew: { name: 'Return Crew', ico: 'habitat', crew: true },   // gc-crewpick: opened by crewPrompt / the ship card; no tap target of its own
   // gc-ui2 (item 3): station buildings with no upgrades yet
-  soonLS: { name: 'Life Support', ico: 'ls', info: true, big: () => ['', ''], sub: () => 'Life Support upgrades coming soon' },
+  soonLS: { name: 'Life Support', ico: 'ls', info: true, bld: 'ls', big: () => ['', ''], sub: () => 'Life Support upgrades coming soon' },   // issue 25: bld until S.bt.ls, then this Coming soon card
   soonDock: { name: 'Cargo Space Dock', ico: 'dock', info: true, bld: ['dock', 'yard'], big: () => ['', ''], sub: () => 'Dock upgrades coming soon' },   // gc-batch8: builds the Dock, then the Shipyard (Jacob 06:48 'from the Dock card')
   soonShipyard: { name: 'Shipyard', ico: 'shipyard', bld: 'yard',  // gc/ship-upgrade: after the yard is built, this is the ship-upgrade card (not the Launch Pad card)
     lock: () => shipUpgradeLocked(), get lockSub() { return shipUpgradeLockSub(); },
@@ -7058,15 +7120,25 @@ bindBuy(upBuy, () => { const P = upCur && UP[upCur]; if (!P || upBuy.disabled) r
 // Buying pays, shows the model at full brightness, logs, saves (S.bt). Nothing else in the economy reads S.bt.
 // Dock + Shipyard (gc-batch8 commit 2): same pattern; the Dock card builds the Dock, then the Shipyard (req: the Dock first, sim order Dock → Shipyard).
 // gc-dockbld (Jacob 11/01): the flatbed stores at the Dock only once it is built (cgDecide); stock an older save already holds still drains Dock-first.
-const BLD = { hab: { i: HABI, name: 'Habitat', price: () => CFG.econ.p2Prices.habitat },
+const BLD = { ls: { i: 0, name: 'Life Support', price: () => CFG.econ.p2Prices.lifeSupport, hide: true },   // issue 25: hidden until bought (not the dimmed stand-in the other stations use)
+  hab: { i: HABI, name: 'Habitat', price: () => CFG.econ.p2Prices.habitat },
   dock: { i: DOCKI, name: 'Dock', price: () => CFG.econ.p2Prices.dock },
   yard: { i: SHIPI, name: 'Shipyard', price: () => CFG.econ.p2Prices.shipyard, req: 'dock' } };
 const BLD_DIM = { c: 0.35, e: 0.15, a: 0.55 };
 const bldOf = (i) => Object.keys(BLD).find(k => BLD[k].i === i) || null;
 const isBuilt = (k) => !BLD[k] || S.bt[k] === 1;
 function bldCardKey(P) { return P && P.bld ? [].concat(P.bld).find(k => !isBuilt(k)) || null : null; }
-function bldApply(i) {                 // dim (not built) or restore (built) station i's model; idempotent
-  const k = bldOf(i), o = stationObjs[i]; if (!k || !o) return; const dim = !isBuilt(k); if (o.userData.bldDim === dim) return; o.userData.bldDim = dim;
+function bldApply(i) {                 // dim (not built) or restore (built) station i's model; idempotent. Life Support hides instead of dimming.
+  const k = bldOf(i), o = stationObjs[i]; if (!k) return;
+  if (BLD[k].hide) {
+    const show = isBuilt(k);
+    if (!o) { if (phBox[i]) phBox[i].visible = show; return; }
+    if (o.userData.bldHide === !show && o.visible === show) return;
+    o.visible = show; o.userData.bldHide = !show; o.userData.bldDim = false;
+    (window.__ps3d.bld = window.__ps3d.bld || {})[k] = { dim: false, hidden: !show, mats: 0 };
+    return;
+  }
+  if (!o) return; const dim = !isBuilt(k); if (o.userData.bldDim === dim) return; o.userData.bldDim = dim;
   const seen = new Set(); o.traverse(m => { if (!m.isMesh) return; for (const mt of [].concat(m.material)) { if (!mt || seen.has(mt)) continue; seen.add(mt);
     const u = mt.userData; if (!u.bld0) u.bld0 = { c: mt.color ? mt.color.clone() : null, ei: mt.emissiveIntensity, op: mt.opacity, tr: mt.transparent };
     const b = u.bld0; if (b.c) mt.color.copy(b.c).multiplyScalar(dim ? BLD_DIM.c : 1); if (b.ei != null) mt.emissiveIntensity = b.ei * (dim ? BLD_DIM.e : 1);
@@ -7074,7 +7146,16 @@ function bldApply(i) {                 // dim (not built) or restore (built) sta
   (window.__ps3d.bld = window.__ps3d.bld || {})[k] = { dim, mats: seen.size };
 }
 const nbEl = $('nbPlate');
-function nbUI() { const k = bldOf(S.site); const on = !!k && !isBuilt(k); nbEl.classList.toggle('on', on); }   // the 'Not built' plate over the station name
+function nbUI() { const k = bldOf(S.site); const on = !!k && !isBuilt(k); const buy = on && !!(k && BLD[k].hide); nbEl.classList.toggle('on', on); nbEl.classList.toggle('buy', buy); }   // the 'Not built' plate over the station name. Life Support is hidden, so the plate opens its build card (the name stays clear of the station dots).
+function openHiddenBuild() {
+  const k = bldOf(S.site); if (!k || !BLD[k].hide || isBuilt(k)) return;
+  const t = UPT.find(q => q.site === BLD[k].i && UP[q.p] && UP[q.p].bld); if (t) openUp(t.p);
+}
+function bindHiddenBuild(el) {
+  el.addEventListener('pointerdown', (e) => { if (!el.classList.contains('buy')) return; e.stopPropagation(); });
+  el.addEventListener('pointerup', (e) => { if (!el.classList.contains('buy')) return; e.stopPropagation(); openHiddenBuild(); });
+}
+bindHiddenBuild(nbEl);
 function upBuildUI(P, k) {             // not-built card: no level / meter / cost row; the button carries the price
   upBuy.style.display = '';   // the Truck 2 card hides the shared button once owned (ca-truck2); a building card always shows it
   const c = BLD[k].price(), rq = BLD[k].req && !isBuilt(BLD[k].req) ? BLD[BLD[k].req] : null, ok = !rq && canPay(c), pop = Number.isFinite(+S.pop) ? +S.pop : CFG.crew0, key = ['bld', upCur, k, UPK.site, c, ok, !!rq, k === 'hab' ? pop : ''].join('|'); if (key === UPK.k) return; UPK.k = key;
